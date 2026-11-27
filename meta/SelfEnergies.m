@@ -120,6 +120,25 @@ CreateCouplingSymbol::usage = "";
 
 ReplaceGhosts::usage="";
 
+CreateEffPotNPointFunctions::usage="Creates the 1-loop tadpoles and
+self-energies of the CP-even and CP-odd Higgs bosons in the effective
+potential approximation (zero external momentum) with signed squared
+masses of the scalars, for the Landau gauge model class.  They are used
+for the 2-loop shifts of the consistent solution of the EWSB eqs.
+Returns {prototypes, definitions, tadpole array filling}.";
+
+CreateFreezeGoldstoneMasses::usage="Creates C++ code which keeps the
+masses of Goldstone bosons, which are massless in a reference model.";
+
+A0EffPot::usage="A0 at zero momentum for a signed squared mass";
+B0EffPot::usage="B0 at zero momentum for signed squared masses";
+B1EffPot::usage="B1 at zero momentum for signed squared masses";
+B00EffPot::usage="B00 at zero momentum for signed squared masses";
+B22EffPot::usage="B22 at zero momentum for signed squared masses";
+F0EffPot::usage="F0 at zero momentum for signed squared masses";
+G0EffPot::usage="G0 at zero momentum for signed squared masses";
+H0EffPot::usage="H0 at zero momentum for signed squared masses";
+
 Begin["`Private`"];
 
 NPointFunctionQ[_SelfEnergies`Tadpole]                  := True;
@@ -887,6 +906,122 @@ FillArrayWithLoopTadpoles[loopLevel_, higgsAndIdx_List, arrayName_String, sign_S
                  ];
               ];
            body
+          ];
+
+(* ===================================================================
+   1-loop tadpoles and self-energies of the Higgs bosons in the
+   effective potential approximation for the consistent solution of
+   the EWSB eqs. [1609.06977, 1706.05372]
+
+   The 2-loop shifts of the consistent EWSB solution are derivatives of
+   the 1-loop tadpoles and Higgs self-energies at zero momentum in the
+   gaugeless limit, evaluated with the masses of the Landau gauge copy
+   of the model.  There, scalars can be tachyonic (e.g. the Goldstone
+   bosons in SUSY models), so the functions are evaluated with the
+   signed squared masses, and the real parts of the analytically
+   continued loop functions are taken, as in SARAH/SPheno (J0, BB in
+   2LPoleFunctions.f90).
+   =================================================================== *)
+
+EffPotFieldMatchQ[field_, p_] := MatchQ[field, p | p[__] | {p, p} | {p[__], p[__]}];
+
+EffPotLoopFunctionRules = {
+    SARAH`A0[x_]         :> SelfEnergies`A0EffPot[x],
+    SARAH`B0[_, x_, y_]  :> SelfEnergies`B0EffPot[x, y],
+    SARAH`B1[_, x_, y_]  :> SelfEnergies`B1EffPot[x, y],
+    SARAH`B00[_, x_, y_] :> SelfEnergies`B00EffPot[x, y],
+    SARAH`B22[_, x_, y_] :> SelfEnergies`B22EffPot[x, y],
+    SARAH`F0[_, x_, y_]  :> SelfEnergies`F0EffPot[x, y],
+    SARAH`G0[_, x_, y_]  :> SelfEnergies`G0EffPot[x, y],
+    SARAH`H0[_, x_, y_]  :> SelfEnergies`H0EffPot[x, y]
+};
+
+(* converts a 1-loop expression to the effective potential
+   approximation: zero momentum, loop functions at zero momentum and
+   signed squared masses of the scalars *)
+ToEffPotExpression[expr_] :=
+    Module[{result},
+           result = expr /. EffPotLoopFunctionRules /. SARAH`p -> 0 /.
+                    SARAH`Mass2[f_] /; TreeMasses`IsScalar[f] :> CConversion`SignedSqr[FlexibleSUSY`M[f]];
+           Utils`AssertOrQuit[
+               FreeQ[result, SARAH`A0 | SARAH`B0 | SARAH`B1 | SARAH`B00 | SARAH`B11 | SARAH`B22 |
+                             SARAH`F0 | SARAH`G0 | SARAH`H0 | SARAH`p],
+               CreateEffPotNPointFunctions::unknown,
+               Union[Cases[result, (h:(SARAH`A0 | SARAH`B0 | SARAH`B1 | SARAH`B00 | SARAH`B11 |
+                                       SARAH`B22 | SARAH`F0 | SARAH`G0 | SARAH`H0))[__] :> h, {0, Infinity}]]];
+           result
+          ];
+
+CreateEffPotNPointFunctions::unknown =
+    "Cannot convert the 1-loop functions `1` to the effective potential approximation.";
+
+ToEffPotNPointFunction[h_[field_, expr_, ___]] := h[field, ToEffPotExpression[expr]];
+
+RenameToEffPot[str_String] :=
+    StringReplace[str, RegularExpression["(tadpole|self_energy)_([A-Za-z0-9]+)_1loop\\("] -> "$1_$2_1loop_effpot("];
+
+(* creates the function which fills the self-energy matrix of the
+   field p in the effective potential approximation *)
+CreateEffPotSelfEnergyMatrixFunction[p_, selfEnergies_List, name_String] :=
+    Module[{se = Select[selfEnergies, EffPotFieldMatchQ[GetField[#], p]&], dim, fn, body},
+           If[se === {},
+              Return["Eigen::MatrixXd CLASSNAME::" <> name <> "() const\n{\n   return Eigen::MatrixXd(0, 0);\n}\n"]];
+           dim = TreeMasses`GetDimension[p];
+           fn = CreateSelfEnergyFunctionName[p, 1] <> "_effpot";
+           body = "Eigen::MatrixXd se(" <> ToString[dim] <> ", " <> ToString[dim] <> ");\n\n" <>
+                  If[dim == 1,
+                     "se(0,0) = Re(" <> fn <> "(0.));\n",
+                     "for (int i = 0; i < " <> ToString[dim] <> "; i++) {\n" <>
+                     "   for (int k = 0; k < " <> ToString[dim] <> "; k++) {\n" <>
+                     "      se(i,k) = Re(" <> fn <> "(0., i, k));\n" <>
+                     "   }\n" <>
+                     "}\n"
+                    ] <>
+                  "\nreturn 0.5 * (se + se.transpose());\n";
+           "Eigen::MatrixXd CLASSNAME::" <> name <> "() const\n{\n" <> IndentText[body] <> "}\n"
+          ];
+
+CreateEffPotNPointFunctions[nPointFunctions_List, vertexRules_List, higgsAndIdx_List] :=
+    Module[{higgs = SARAH`HiggsBoson, pseudo = If[ValueQ[SARAH`PseudoScalar], SARAH`PseudoScalar, Null],
+            tadpoles, seHiggs, sePseudo, relevant, relevantVertexRules, vertexFunctionNames,
+            prototypes = "", definitions = "", proto, def, fillTadpoles},
+           tadpoles = Select[nPointFunctions, (Head[#] === SelfEnergies`Tadpole && EffPotFieldMatchQ[GetField[#], higgs])&];
+           seHiggs  = Select[nPointFunctions, (Head[#] === SelfEnergies`FSSelfEnergy && EffPotFieldMatchQ[GetField[#], higgs])&];
+           sePseudo = If[pseudo === Null, {},
+                         Select[nPointFunctions, (Head[#] === SelfEnergies`FSSelfEnergy && EffPotFieldMatchQ[GetField[#], pseudo])&]];
+           relevant = ToEffPotNPointFunction /@ Join[tadpoles, seHiggs, sePseudo];
+           relevantVertexRules = Cases[vertexRules, r:(Rule[a_,b_] /; !FreeQ[relevant,a]) :> r];
+           vertexFunctionNames = CreateVertexExpressions[relevantVertexRules][[3]];
+           Do[
+               {proto, def} = CreateNPointFunction[nPF, vertexFunctionNames, 1];
+               prototypes = prototypes <> RenameToEffPot[proto];
+               definitions = definitions <> RenameToEffPot[def];
+               , {nPF, relevant}];
+           prototypes = prototypes <> "\n";
+           definitions = definitions <> "\n" <>
+                         CreateEffPotSelfEnergyMatrixFunction[higgs, relevant, "self_energy_hh_1loop_effpot_matrix"] <> "\n" <>
+                         If[pseudo === Null,
+                            "Eigen::MatrixXd CLASSNAME::self_energy_Ah_1loop_effpot_matrix() const\n{\n   return Eigen::MatrixXd(0, 0);\n}\n",
+                            CreateEffPotSelfEnergyMatrixFunction[pseudo, relevant, "self_energy_Ah_1loop_effpot_matrix"]];
+           fillTadpoles = RenameToEffPot[FillArrayWithLoopTadpoles[1, higgsAndIdx, "tadpole", "+", ""]];
+           {prototypes, definitions, fillTadpoles}
+          ];
+
+Utils`MakeUnknownInputDefinition[CreateEffPotNPointFunctions];
+
+CreateFreezeGoldstoneMasses[] :=
+    Module[{goldstones = DeleteDuplicates[TreeMasses`GetGoldstoneBosons[] /. {Susyno`LieGroups`conj -> Identity, SARAH`bar -> Identity}],
+            freeze},
+           freeze[(g_)[{idx_Integer}]] :=
+               Module[{m = CConversion`ToValidCSymbolString[FlexibleSUSY`M[g]] <> "(" <> ToString[idx - 1] <> ")"},
+                      "if (std::abs(SignedSqr(reference." <> m <> ")) < threshold) {\n" <>
+                      "   " <> m <> " = reference." <> m <> ";\n}\n"];
+           freeze[g_Symbol] :=
+               Module[{m = CConversion`ToValidCSymbolString[FlexibleSUSY`M[g]]},
+                      "if (std::abs(SignedSqr(reference." <> m <> ")) < threshold) {\n" <>
+                      "   " <> m <> " = reference." <> m <> ";\n}\n"];
+           freeze[g_] := (Print["Warning: cannot handle Goldstone boson ", g]; "");
+           If[goldstones === {}, "(void)threshold;\n", StringJoin[freeze /@ goldstones]]
           ];
 
 LandauGaugeModelName = "model_landau_gauge";

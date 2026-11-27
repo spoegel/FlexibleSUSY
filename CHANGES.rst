@@ -11,6 +11,19 @@ New features
   accordingly.
 * Lilith is no longer accessible only via the command-line interface (see
   footnote 2 of [`2603.12119 <https://arxiv.org/abs/2603.12119>`_]).
+* Consistent solution of the EWSB equations at the 2-loop level
+  [`1609.06977 <https://arxiv.org/abs/1609.06977>`_,
+  `1706.05372 <https://arxiv.org/abs/1706.05372>`_] for models with the
+  auto-generated 2-loop Higgs mass corrections, selected by
+  ``FlexibleSUSY[33] = 1`` (default: ``0``, iterative solution).  The
+  loop tadpoles and Higgs self-energies are evaluated with the tree-level
+  solution of the EWSB equations, and the 2-loop shifts of the 1-loop
+  tadpoles and self-energies are added explicitly.  The shifts are
+  calculated numerically in the gaugeless limit at zero momentum and
+  include the dependence of all masses and couplings on the EWSB output
+  parameters, so that any set of EWSB output parameters with an analytic
+  tree-level solution is supported (e.g. :math:`\{\mu, B\mu\}` in the
+  MSSM).
 
 Fixed bugs
 ----------

@@ -1886,10 +1886,12 @@ CreateLandauGaugeTreeLevelEWSBFunction[ewsbEquations_List, {ewsbSolution_List, e
 Utils`MakeUnknownInputDefinition[CreateLandauGaugeTreeLevelEWSBFunction];
 
 WriteLandauGaugeModelClass[landauMassMatrices_List, massMatrices_List,
-                           ewsbEquations_List, ewsbSolution:{_List, _List}, files_List] :=
+                           ewsbEquations_List, ewsbSolution:{_List, _List},
+                           nPointFunctions_List, vertexRules_List, files_List] :=
     Module[{massCalculationPrototypes, massCalculationFunctions, brokenGaugeCouplings,
             copyPhasesAndExtraParameters,
-            otherScalarMassMatrices, overriddenMassMatrices},
+            otherScalarMassMatrices, overriddenMassMatrices,
+            effPotPrototypes = "", effPotFunctions = "", fillEffPotTadpoles = ""},
            (* The masses of scalars are stored with the sign of the mass
               squared (SignedAbsSqrt), because in the gaugeless limit
               scalars can be tachyonic, and the 2-loop functions need
@@ -1910,9 +1912,18 @@ WriteLandauGaugeModelClass[landauMassMatrices_List, massMatrices_List,
                          (Phases`CreatePhaseName /@ Parameters`GetPhases[])] <>
               If[Parameters`GetExtraParameters[] =!= {},
                  "set_extra_parameters(model.get_extra_parameters());\n", ""];
+           (* 1-loop tadpoles and self-energies in the effective
+              potential approximation for the consistent EWSB solution *)
+           Print["Creating 1-loop tadpoles and self-energies in the effective potential approximation ..."];
+           {effPotPrototypes, effPotFunctions, fillEffPotTadpoles} =
+               SelfEnergies`CreateEffPotNPointFunctions[nPointFunctions, vertexRules, CreateHiggsToEWSBEqAssociation[]];
            WriteOut`ReplaceInFiles[files,
                           { "@massCalculationPrototypes@"  -> IndentText[FunctionModifiers`MakeOverride[massCalculationPrototypes]],
                             "@massCalculationFunctions@"   -> WrapLines[massCalculationFunctions],
+                            "@effPotPrototypes@"           -> IndentText[effPotPrototypes],
+                            "@effPotFunctions@"            -> effPotFunctions,
+                            "@fillEffPotTadpoles@"         -> IndentText[WrapLines[fillEffPotTadpoles]],
+                            "@freezeGoldstoneMasses@"      -> IndentText[SelfEnergies`CreateFreezeGoldstoneMasses[]],
                             "@solveEWSBTreeLevel@"         -> IndentText[CreateLandauGaugeTreeLevelEWSBSolution[ewsbEquations, ewsbSolution]],
                             "@solveEWSBTreeLevelFunction@" -> CreateLandauGaugeTreeLevelEWSBFunction[ewsbEquations, ewsbSolution],
                             "@setGaugelessLimit@"          -> IndentText[StringJoin[Parameters`SetParameter[#, "0.", ""]& /@ brokenGaugeCouplings]],
@@ -2318,6 +2329,8 @@ WriteModelClass[massMatrices_List, ewsbEquations_List,
                             "@dependenceFunctions@"          -> WrapLines[dependenceFunctions],
                             "@saveEWSBOutputParameters@"     -> IndentText[saveEWSBOutputParameters],
                             "@solveTreeLevelEWSBviaSoftHiggsMasses@" -> IndentText[WrapLines[solveTreeLevelEWSBviaSoftHiggsMasses]],
+                            (* the consistent EWSB solution is implemented for the auto-generated 2-loop corrections *)
+                            "@consistentEWSBSolutionAvailable@" -> If[FlexibleSUSY`UseHiggs2Loop === True, "true", "false"],
                             "@solveEWSBTemporarily@"         -> solveEWSBTemporarily,
                             "@convertMixingsToSLHAConvention@" -> IndentText[convertMixingsToSLHAConvention],
                             "@convertMixingsToHKConvention@"   -> IndentText[convertMixingsToHKConvention],
@@ -5295,6 +5308,7 @@ MakeFlexibleSUSY[OptionsPattern[]] :=
 
            Print["Creating class for model in the Landau gauge ..."];
            WriteLandauGaugeModelClass[landauGaugeMassMatrices, massMatrices, ewsbEquations, landauGaugeEWSBSolution,
+                                      nPointFunctions, vertexRules,
                                       {{FileNameJoin[{$flexiblesusyTemplateDir, "mass_eigenstates_landau_gauge.hpp.in"}],
                                         FileNameJoin[{FSOutputDir, FlexibleSUSY`FSModelName <> "_mass_eigenstates_landau_gauge.hpp"}]},
                                        {FileNameJoin[{$flexiblesusyTemplateDir, "mass_eigenstates_landau_gauge.cpp.in"}],
