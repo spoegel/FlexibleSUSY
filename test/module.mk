@@ -93,6 +93,7 @@ TEST_SRC := \
 		$(DIR)/test_threshold_corrections.cpp \
 		$(DIR)/test_threshold_loop_functions.cpp \
 		$(DIR)/test_two_loop_functions.cpp \
+		$(DIR)/test_zero_momentum_loop_functions.cpp \
 		$(DIR)/test_spectrum_generator_settings.cpp \
 		$(DIR)/test_standard_model_G_fermi.cpp \
 		$(DIR)/test_standard_model_hh_deriv.cpp \
@@ -196,6 +197,21 @@ endif
 ifeq ($(WITH_NUHNMSSMHimalaya),yes)
 TEST_SRC += \
 		$(DIR)/test_NUHNMSSMHimalaya.cpp
+endif
+
+ifeq ($(WITH_MSSM2L),yes)
+TEST_SRC += \
+		$(DIR)/test_MSSM2L_consistent_ewsb.cpp
+endif
+
+ifeq ($(WITH_MSSM2LMuBMu),yes)
+TEST_SRC += \
+		$(DIR)/test_MSSM2LMuBMu_consistent_ewsb.cpp
+endif
+
+ifeq ($(WITH_NMSSM2L),yes)
+TEST_SRC += \
+		$(DIR)/test_NMSSM2L_consistent_ewsb.cpp
 endif
 
 ifeq ($(WITH_NUHNMSSMHimalaya) $(WITH_NUHMSSMNoFVHimalaya),yes yes)
@@ -1219,6 +1235,12 @@ $(DIR)/test_NMSSMEFTHiggs.x: $(LIBNMSSMEFTHiggs)
 $(DIR)/test_NMSSMEFTHiggs_NUHNMSSMHimalaya_HSSUSY.x: $(LIBHSSUSY) $(LIBNMSSMEFTHiggs) $(LIBNUHNMSSMHimalaya)
 
 $(DIR)/test_NUHMSSMNoFVHimalaya.x: $(LIBNUHMSSMNoFVHimalaya)
+
+$(DIR)/test_MSSM2L_consistent_ewsb.x: $(LIBMSSM2L)
+
+$(DIR)/test_MSSM2LMuBMu_consistent_ewsb.x: $(LIBMSSM2LMuBMu)
+
+$(DIR)/test_NMSSM2L_consistent_ewsb.x: $(LIBNMSSM2L)
 
 $(DIR)/test_NUHMSSMNoFVHimalayaEFTHiggs.x: $(LIBNUHMSSMNoFVHimalayaEFTHiggs)
 
