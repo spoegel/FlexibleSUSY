@@ -43,6 +43,8 @@ namespace flexiblesusy {
 
 @solveEWSBTreeLevelFunction@
 #define CLASSNAME @ModelName@_mass_eigenstates_landau_gauge
+// input parameters in the mass matrices, e.g. U(1)' charges
+#define LOCALINPUT(parameter) get_input().parameter
 
 CLASSNAME::CLASSNAME(const @ModelName@_mass_eigenstates& model)
    : CLASSNAME(model, true)
@@ -103,9 +105,10 @@ Eigen::Array<double,CLASSNAME::number_of_ewsb_equations,1> CLASSNAME::tadpoles_1
 
 void CLASSNAME::freeze_goldstone_masses(const @ModelName@_mass_eigenstates_landau_gauge& reference)
 {
-   // Goldstone bosons, which are massless in the reference model, are
-   // kept massless; with D-terms (SUSY models) the Goldstone masses do
-   // not vanish in the gaugeless limit and are not frozen, as in SARAH
+   // Goldstone bosons, which are massless in the reference model (which
+   // may be the model itself), are kept exactly massless; with D-terms
+   // (SUSY models) the Goldstone masses do not vanish in the gaugeless
+   // limit and are not frozen, as in SARAH
    const double threshold = 1e-12 * Sqr(get_scale());
 
 @freezeGoldstoneMasses@

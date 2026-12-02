@@ -417,6 +417,9 @@ CLASSNAME::Consistent_EWSB_shifts CLASSNAME::calculate_consistent_ewsb_shifts_sy
 
    Landau_model model(*this, false);
 
+   // massless Goldstone bosons exactly massless, as in the numerical shifts
+   model.freeze_goldstone_masses(model);
+
    // direction of the shift: 1-loop tadpoles in the gaugeless limit
    const Tadpoles_t tadpoles_1l = model.tadpoles_1loop_effpot();
 
@@ -492,7 +495,11 @@ CLASSNAME::Consistent_EWSB_shifts CLASSNAME::calculate_consistent_ewsb_shifts_sy
  * vanishing mass, i.e. the shifts of their masses are excluded, as in
  * SARAH (BB, CCtilde in 2LPoleFunctions.f90), because they are taken
  * into account by the treatment of the Goldstone boson catastrophe in
- * the 2-loop functions [1609.06977].
+ * the 2-loop functions [1609.06977].  Their masses are set to exactly
+ * zero: with rounding-level masses above the zero threshold of the
+ * loop functions, several Goldstone bosons of one field would not be
+ * equivalent, and the derivative would depend on the arbitrary
+ * rotation within their degenerate block.
  */
 CLASSNAME::Consistent_EWSB_shifts CLASSNAME::calculate_consistent_ewsb_shifts_numerically() const
 {
@@ -501,8 +508,10 @@ CLASSNAME::Consistent_EWSB_shifts CLASSNAME::calculate_consistent_ewsb_shifts_nu
 
    Consistent_EWSB_shifts shifts;
 
-   // gaugeless limit at the tree-level EWSB solution
-   const Landau_model reference(*this, false);
+   // gaugeless limit at the tree-level EWSB solution, with the massless
+   // Goldstone bosons exactly massless
+   Landau_model reference(*this, false);
+   reference.freeze_goldstone_masses(reference);
 
    // direction of the shift: 1-loop tadpoles in the gaugeless limit
    const Tadpoles_t tadpoles_1l = reference.tadpoles_1loop_effpot();

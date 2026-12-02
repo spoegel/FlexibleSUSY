@@ -183,16 +183,27 @@ double H0(double x, double y, double q2) noexcept
  *    C0 = (B0(0, x, y) - B0(0, y, z))/(x - z)
  *       = -sum_i x_i log|x_i| / prod_{j != i} (x_i - x_j) .
  *
- * It is independent of q2, which only enters the test for vanishing
- * arguments.  If all arguments are close to each other, the
- * Hermite-Genocchi representation C0 = -int_simplex 1/(t.x) is
- * expanded around x_ref = min(x, y, z):
+ * Unless two arguments vanish, it is independent of q2, which then only
+ * enters the test for vanishing arguments.  If all arguments are close
+ * to each other, the Hermite-Genocchi representation
+ * C0 = -int_simplex 1/(t.x) is expanded around x_ref = min(x, y, z):
  *
  *    C0 = -(1/x_ref) sum_{n>=0} (-1)^n h_n(u, v) / ((n+1) (n+2)),
  *
  * with u, v the relative distances of the other two arguments to
- * x_ref and h_n(u, v) = sum_{j+k=n} u^j v^k.  If two arguments vanish,
- * C0 is IR divergent and set to zero, as B0(0, 0, 0).
+ * x_ref and h_n(u, v) = sum_{j+k=n} u^j v^k.
+ *
+ * If two arguments vanish, C0 is IR divergent.  It is defined as the
+ * divided difference with the convention B0(0, 0, 0) = 0 of B0():
+ *
+ *    C0(0, w, 0) = (B0(0, 0, 0) - B0(0, w, 0))/(0 - w) = B0(0, w, 0)/w .
+ *
+ * This is the derivative of a loop with two massless (frozen) Goldstone
+ * bosons along a mass insertion which mixes one of them with a massive
+ * state: the Goldstone masses stay zero, the mixing changes.  An
+ * insertion between the two massless states is IR divergent too; it
+ * only occurs with a vanishing (frozen) shift and gets the same value.
+ * If all arguments vanish, C0 = 0.
  */
 double C0(double x, double y, double z, double q2) noexcept
 {
@@ -205,8 +216,14 @@ double C0(double x, double y, double z, double q2) noexcept
 
    const int n_zero = is_zero(a, q2) + is_zero(b, q2) + is_zero(c, q2);
 
-   if (n_zero >= 2) {
+   if (n_zero == 3) {
       return 0.; // IR divergent
+   }
+   if (n_zero == 2) {
+      // IR divergent, divided difference with B0(0, 0, 0) = 0; the
+      // non-vanishing argument is the smallest (negative) or the largest
+      const double w = is_zero(a, q2) ? c : a;
+      return B0(0., w, q2) / w;
    }
 
    if (n_zero == 0 && is_close(a, c)) {

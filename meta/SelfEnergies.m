@@ -127,8 +127,9 @@ masses of the scalars, for the Landau gauge model class.  They are used
 for the 2-loop shifts of the consistent solution of the EWSB eqs.
 Returns {prototypes, definitions, tadpole array filling}.";
 
-CreateFreezeGoldstoneMasses::usage="Creates C++ code which keeps the
-masses of Goldstone bosons, which are massless in a reference model.";
+CreateFreezeGoldstoneMasses::usage="Creates C++ code which sets the
+masses of Goldstone bosons, which are massless in a reference model, to
+exactly zero.";
 
 CreateConsistentShiftFunctions::usage="Creates the symbolic 2-loop
 shifts of the 1-loop tadpoles and Higgs self-energies (zero momentum,
@@ -1033,14 +1034,18 @@ Utils`MakeUnknownInputDefinition[CreateEffPotNPointFunctions];
 CreateFreezeGoldstoneMasses[] :=
     Module[{goldstones = DeleteDuplicates[TreeMasses`GetGoldstoneBosons[] /. {Susyno`LieGroups`conj -> Identity, SARAH`bar -> Identity}],
             freeze},
+           (* exactly zero: the loop functions treat only |m^2| < 1e-15 q2
+              as zero, so frozen Goldstone bosons with rounding-level
+              masses above that would make the frozen block not
+              invariant under rotations within it *)
            freeze[(g_)[{idx_Integer}]] :=
                Module[{m = CConversion`ToValidCSymbolString[FlexibleSUSY`M[g]] <> "(" <> ToString[idx - 1] <> ")"},
                       "if (std::abs(SignedSqr(reference." <> m <> ")) < threshold) {\n" <>
-                      "   " <> m <> " = reference." <> m <> ";\n}\n"];
+                      "   " <> m <> " = 0.;\n}\n"];
            freeze[g_Symbol] :=
                Module[{m = CConversion`ToValidCSymbolString[FlexibleSUSY`M[g]]},
                       "if (std::abs(SignedSqr(reference." <> m <> ")) < threshold) {\n" <>
-                      "   " <> m <> " = reference." <> m <> ";\n}\n"];
+                      "   " <> m <> " = 0.;\n}\n"];
            freeze[g_] := (Print["Warning: cannot handle Goldstone boson ", g]; "");
            If[goldstones === {}, "(void)threshold;\n", StringJoin[freeze /@ goldstones]]
           ];
@@ -1098,13 +1103,20 @@ ConsistentShiftOutputSupportedQ[_] := False;
 (* derivative of expr along the direction dx of the (real) EWSB output
    parameters, with the mixing matrices held fixed *)
 ConsistentShiftAlongDirection[expr_, outputs_List] :=
-    Module[{eps, rules, result},
+    Module[{eps, rules, protected, result},
+           (* composite parameters which contain an output but are none,
+              e.g. T[Kappa] for the output Kappa, are kept as they are:
+              the identity rules come first and stop the replacement
+              from descending into them *)
+           protected = Select[Join[Parameters`GetModelParameters[], Parameters`GetExtraParameters[]],
+                              !AtomQ[#] && !MemberQ[outputs, #] && !FreeQ[#, Alternatives @@ outputs]&];
            rules = Join @@ ({Susyno`LieGroups`conj[#] -> # + eps ConsistentShiftDxSymbol[#],
                              SARAH`Conj[#] -> # + eps ConsistentShiftDxSymbol[#],
                              Conjugate[#] -> # + eps ConsistentShiftDxSymbol[#],
                              Re[#] -> # + eps ConsistentShiftDxSymbol[#],
                              Im[#] -> 0,
                              # -> # + eps ConsistentShiftDxSymbol[#]}& /@ outputs);
+           rules = Join[(# -> #)& /@ protected, rules];
            result = D[expr /. rules, eps] /. eps -> 0;
            If[!FreeQ[result, Derivative | eps], $Failed, result]
           ];
@@ -1366,6 +1378,11 @@ ConsistentShiftVectorOrGhostQ[fields_List] :=
 ConsistentShiftMonomial[{sums_List, mono_}, shifted_List, dependentCps_List] :=
     Module[{factors = If[Head[mono] === Times, List @@ mono, {mono}], lfPos, lf, lines,
             result = {}, k, ins},
+           (* powers of couplings, as Cp[...]^2 for a real one-dimensional
+              external field, are split into repeated factors, so that the
+              ghost/vector test and the product rule see each coupling *)
+           factors = Join @@ (Replace[#, {Power[c_?ConsistentShiftCouplingQ, n_Integer /; n > 0] :> ConstantArray[c, n],
+                                          x_ :> {x}}]& /@ factors);
            (* diagrams with vector bosons or ghosts vanish in the gaugeless limit *)
            If[ConsistentShiftVectorOrGhostQ[Join @@ (ConsistentShiftFieldSymbols /@ Select[factors, ConsistentShiftCouplingQ])],
               Return[{}]];
@@ -1427,10 +1444,33 @@ ConsistentShiftExpression[expr_, shifted_List, dependentCps_List] :=
            shifts = ConsistentShiftMonomial[#, shifted, dependentCps]& /@ monomials;
            If[MemberQ[shifts, $Failed],
               Print["   unsupported diagram for the symbolic 2-loop shifts: ",
-                    InputForm[First[Pick[monomials, shifts, $Failed]][[2]]]];
+                    InputForm[First[Pick[monomials, (# === $Failed)& /@ shifts]][[2]]]];
               Return[$Failed]];
            Total[ConsistentShiftNestSums /@ (Join @@ shifts)]
           ];
+
+(* Dirac fermion F with the mixing {U, V} (U^* M V^dagger = diag): True if
+   the left-handed Weyl component of F is the second basis of the mass
+   matrix (rotated by V), False if it is the first one (rotated by U),
+   from DEFINITION[...][DiracSpinors] (F -> {left, conj[right]}) and
+   DEFINITION[...][MatterSector] ({bases, {{w1, U}, {w2, V}}}); $Failed
+   if the definitions do not determine it.  Examples: MSSM Cha ->
+   {Lm, conj[Lp]} with {{Lm, UM}, {Lp, UP}} (False), MRSSM Cha1 ->
+   {Lp1, conj[Lm1]} with {{Lm1, UM1}, {Lp1, UP1}} (True). *)
+ConsistentShiftDiracLeftIsSecondQ[field_, {u_, v_}] :=
+    Module[{dirac, matter, left},
+           dirac = SARAH`DEFINITION[FlexibleSUSY`FSEigenstates][SARAH`DiracSpinors];
+           matter = SARAH`DEFINITION[FlexibleSUSY`FSEigenstates][SARAH`MatterSector];
+           If[!ListQ[dirac] || !ListQ[matter], Return[$Failed]];
+           left = Cases[dirac, (Rule | RuleDelayed)[field, {l_, _}] :> l];
+           matter = Cases[matter, {_, {{w1_, u}, {w2_, v}}} :> {w1, w2}];
+           If[Length[left] =!= 1 || Length[matter] =!= 1, Return[$Failed]];
+           left = First[left];
+           Which[left === matter[[1,1]], False,
+                 left === matter[[1,2]], True,
+                 True, $Failed]
+          ];
+ConsistentShiftDiracLeftIsSecondQ[___] := $Failed;
 
 (* mixing of a mass matrix: {} (none), Z (scalars, Majorana) or {U, V} (Dirac) *)
 ConsistentShiftRotationCode[field_, mixing_, dim_Integer] :=
@@ -1445,13 +1485,21 @@ ConsistentShiftRotationCode[field_, mixing_, dim_Integer] :=
                    "const " <> mtype <> " Z = get_" <> CConversion`ToValidCSymbolString[mixing] <>
                    "().template cast<std::complex<double> >();\n" <>
                    name <> " = Z * dm * Z.adjoint();\n",
-                   TreeMasses`IsFermion[field] && Head[mixing] === List && Length[mixing] === 2,
+                   TreeMasses`IsFermion[field] && Head[mixing] === List && Length[mixing] === 2 &&
+                   BooleanQ[ConsistentShiftDiracLeftIsSecondQ[field, mixing]],
                    "const " <> mtype <> " U = get_" <> CConversion`ToValidCSymbolString[mixing[[1]]] <>
                    "().template cast<std::complex<double> >();\n" <>
                    "const " <> mtype <> " V = get_" <> CConversion`ToValidCSymbolString[mixing[[2]]] <>
                    "().template cast<std::complex<double> >();\n" <>
-                   "// orientation of the left-handed coupling: (bar, field)\n" <>
-                   name <> " = (U.conjugate() * dm * V.adjoint()).transpose();\n",
+                   If[ConsistentShiftDiracLeftIsSecondQ[field, mixing],
+                      "// orientation of the left-handed coupling: (bar, field);\n" <>
+                      "// the left-handed component is rotated by " <>
+                      CConversion`ToValidCSymbolString[mixing[[2]]] <> "\n" <>
+                      name <> " = U.conjugate() * dm * V.adjoint();\n",
+                      "// orientation of the left-handed coupling: (bar, field);\n" <>
+                      "// the left-handed component is rotated by " <>
+                      CConversion`ToValidCSymbolString[mixing[[1]]] <> "\n" <>
+                      name <> " = (U.conjugate() * dm * V.adjoint()).transpose();\n"],
                    TreeMasses`IsFermion[field] && Head[mixing] === Symbol,
                    "const " <> mtype <> " N = get_" <> CConversion`ToValidCSymbolString[mixing] <>
                    "().template cast<std::complex<double> >();\n" <>
@@ -1485,10 +1533,16 @@ ConsistentShiftFreezeCode[field_, goldstones_List] :=
            ]
           ];
 
+ConsistentShiftMassMatrixFunction::dim =
+    "Shift of the mass matrix of the one-dimensional field `1` is not a scalar: `2`";
+
 ConsistentShiftMassMatrixFunction[field_, dmm_, dim_Integer] :=
     Module[{matrix = dmm, fieldStr = CConversion`ToValidCSymbolString[field], type, body, i, k},
            matrix = TreeMasses`StripGenerators[matrix, {SARAH`ct1, SARAH`ct2, SARAH`ct3, SARAH`ct4}];
-           If[dim == 1 && MatrixQ[matrix], matrix = matrix[[1,1]]];
+           (* the mass matrix of a one-dimensional field is x, {x} or {{x}} *)
+           If[dim == 1, While[ListQ[matrix] && Length[matrix] == 1, matrix = First[matrix]]];
+           Utils`AssertOrQuit[dim > 1 || !ListQ[matrix], ConsistentShiftMassMatrixFunction::dim,
+                              ToString[field], InputForm[matrix]];
            type = If[dim == 1, "std::complex<double>",
                      "Eigen::Matrix<std::complex<double>," <> ToString[dim] <> "," <> ToString[dim] <> ">"];
            body = Parameters`CreateLocalConstRefsForInputParameters[matrix, "LOCALINPUT"] <> "\n" <>
@@ -1551,7 +1605,7 @@ CreateConsistentShiftFunctions[nPointFunctions_List, vertexRules_List, higgsAndI
                   Continue[]];
                dmm = ConsistentShiftAlongDirection[mm, outputs];
                If[dmm === $Failed, Return[ConsistentShiftsUnavailable["derivative of the mass matrix of " <> ToString[field]], Module]];
-               If[(dmm /. 0. -> 0) === 0 || (MatrixQ[dmm] && Union[Flatten[dmm]] === {0}), Continue[]];
+               If[Union[Flatten[{dmm}] /. 0. -> 0] === {0}, Continue[]];
                dim = TreeMasses`GetDimension[field];
                If[dim > 1 && (mixing === Null || mixing === {}),
                   Return[ConsistentShiftsUnavailable["unmixed field " <> ToString[field]], Module]];
