@@ -214,6 +214,16 @@ TEST_SRC += \
 		$(DIR)/test_NMSSM2L_consistent_ewsb.cpp
 endif
 
+ifeq ($(WITH_SM2L),yes)
+TEST_SRC += \
+		$(DIR)/test_SM2L_consistent_ewsb.cpp
+endif
+
+ifeq ($(WITH_THDMII),yes)
+TEST_SRC += \
+		$(DIR)/test_THDMII_consistent_ewsb.cpp
+endif
+
 ifeq ($(WITH_NUHNMSSMHimalaya) $(WITH_NUHMSSMNoFVHimalaya),yes yes)
 TEST_SRC += \
 		$(DIR)/test_NUHMSSMNoFVHimalaya_NUHNMSSMHimalaya.cpp
@@ -1241,6 +1251,10 @@ $(DIR)/test_MSSM2L_consistent_ewsb.x: $(LIBMSSM2L)
 $(DIR)/test_MSSM2LMuBMu_consistent_ewsb.x: $(LIBMSSM2LMuBMu)
 
 $(DIR)/test_NMSSM2L_consistent_ewsb.x: $(LIBNMSSM2L)
+
+$(DIR)/test_SM2L_consistent_ewsb.x: $(LIBSM2L)
+
+$(DIR)/test_THDMII_consistent_ewsb.x: $(LIBTHDMII)
 
 $(DIR)/test_NUHMSSMNoFVHimalayaEFTHiggs.x: $(LIBNUHMSSMNoFVHimalayaEFTHiggs)
 

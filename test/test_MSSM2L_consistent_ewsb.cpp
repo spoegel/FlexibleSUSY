@@ -32,6 +32,7 @@
 #include "models/MSSM2L/MSSM2L_two_scale_spectrum_generator.hpp"
 #include "models/MSSM2L/MSSM2L_mass_eigenstates_landau_gauge.hpp"
 
+#include <algorithm>
 #include <random>
 
 using namespace flexiblesusy;
@@ -102,6 +103,11 @@ BOOST_AUTO_TEST_CASE( test_consistent_ewsb_MSSM2L )
 
       const auto id1 = one_loop_goldstone_identity<MSSM2L_mass_eigenstates_landau_gauge>(tree);
       const auto shifts = tree.calculate_consistent_ewsb_shifts();
+
+      // symbolic shifts (exact derivatives) agree with the numerical derivative
+      const auto cmp = compare_symbolic_numerical_shifts(tree);
+      BOOST_CHECK(cmp.symbolic);
+      BOOST_CHECK_LE(cmp.deviation, std::max(1e-7, 10*cmp.error_estimate));
 
       const double Mh_iter = sg_iter.get_model().get_physical().Mhh(0);
       const double Mh_cons = model.get_physical().Mhh(0);

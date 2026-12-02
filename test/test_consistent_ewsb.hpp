@@ -97,6 +97,51 @@ std::pair<double,double> shift_goldstone_identity(const Model& tree, const Shift
            (vd*shifts.tadpoles(0) + vu*shifts.tadpoles(1)) / (vd*vd + vu*vu)};
 }
 
+/// result of the comparison of the symbolic and numerical shifts
+struct Shift_comparison {
+   double deviation{0.};     ///< largest |symbolic - numerical| / largest |numerical|
+   double norm{0.};          ///< largest |numerical| entry
+   double error_estimate{0.};///< error estimate of the numerical derivative
+   bool symbolic{false};     ///< symbolic shifts available
+};
+
+/// compares the symbolic 2-loop shifts with the numerical derivative
+template <class Model>
+Shift_comparison compare_symbolic_numerical_shifts(const Model& tree)
+{
+   const auto sym = tree.calculate_consistent_ewsb_shifts_symbolically();
+   const auto num = tree.calculate_consistent_ewsb_shifts_numerically();
+
+   const auto flatten = [](const auto& sh) {
+      Eigen::VectorXd v(sh.tadpoles.size() + sh.self_energy_hh.size() + sh.self_energy_Ah.size());
+      v << sh.tadpoles.matrix(),
+           Eigen::Map<const Eigen::VectorXd>(sh.self_energy_hh.data(), sh.self_energy_hh.size()),
+           Eigen::Map<const Eigen::VectorXd>(sh.self_energy_Ah.data(), sh.self_energy_Ah.size());
+      return v;
+   };
+
+   const Eigen::VectorXd vs = flatten(sym), vn = flatten(num);
+
+   Shift_comparison result;
+   result.symbolic = sym.symbolic;
+   result.error_estimate = num.error_estimate;
+   result.norm = vn.cwiseAbs().maxCoeff();
+   if (vs.size() != vn.size()) {
+      result.deviation = 1.;
+   } else if (result.norm > 0.) {
+      result.deviation = (vs - vn).cwiseAbs().maxCoeff() / result.norm;
+   } else {
+      result.deviation = vs.cwiseAbs().maxCoeff();
+   }
+
+   std::cout << "   symbolic vs numerical shifts: rel. deviation " << result.deviation
+             << ", largest shift " << result.norm
+             << ", error estimate of the numerical derivative " << result.error_estimate
+             << (result.symbolic ? "" : " (symbolic shifts not available)") << '\n';
+
+   return result;
+}
+
 inline double rel_diff(const std::pair<double,double>& p)
 {
    const double norm = std::max(std::abs(p.first), std::abs(p.second));

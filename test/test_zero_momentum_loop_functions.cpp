@@ -175,3 +175,85 @@ BOOST_AUTO_TEST_CASE(test_negative_masses)
    // IR divergent case is set to zero
    BOOST_CHECK_EQUAL(zm::B0(0., 0., q2), 0.);
 }
+
+namespace {
+
+/// C0(0,0,0; x, y, z) = -sum_i x_i log|x_i| / prod_{j!=i} (x_i - x_j), in long double
+long double C0_closed(long double x, long double y, long double z)
+{
+   const auto f = [](long double a) { return a == 0.L ? 0.L : a * std::log(std::abs(a)); };
+   return -(f(x) / ((x - y) * (x - z)) + f(y) / ((y - x) * (y - z)) + f(z) / ((z - x) * (z - y)));
+}
+
+} // anonymous namespace
+
+// C0 = A0[x,y,z] (second divided difference of A0), used for the mass
+// insertions of the symbolic 2-loop shifts
+BOOST_AUTO_TEST_CASE(test_C0)
+{
+   for (int i = 0; i < 100; i++) {
+      const double q2 = random_scale2();
+      const double x = random_signed_mass2(), y = random_signed_mass2(), z = random_signed_mass2();
+
+      // well separated arguments: closed formula
+      const double c0 = zm::C0(x, y, z, q2);
+      BOOST_CHECK_CLOSE_FRACTION(c0, static_cast<double>(C0_closed(x, y, z)), 1e-10);
+
+      // symmetric in all arguments
+      BOOST_CHECK_CLOSE_FRACTION(c0, zm::C0(y, z, x, q2), 1e-13);
+      BOOST_CHECK_CLOSE_FRACTION(c0, zm::C0(z, x, y, q2), 1e-13);
+      BOOST_CHECK_CLOSE_FRACTION(c0, zm::C0(y, x, z, q2), 1e-13);
+
+      // independent of q2
+      BOOST_CHECK_CLOSE_FRACTION(c0, zm::C0(x, y, z, 2.7 * q2), 1e-13);
+
+      // divided difference of B0 in its first argument
+      BOOST_CHECK_CLOSE_FRACTION(c0, (zm::B0(x, z, q2) - zm::B0(y, z, q2)) / (x - y), 1e-9);
+
+      // confluent limit: derivative of B0 w.r.t. its first argument
+      const double h = 1e-5 * std::abs(x);
+      const double dB0 = (zm::B0(x + h, z, q2) - zm::B0(x - h, z, q2)) / (2 * h);
+      BOOST_CHECK_CLOSE_FRACTION(zm::C0(x, x, z, q2), dB0, 1e-8);
+
+      // all arguments equal: A0''(x)/2 = -1/(2 x)
+      BOOST_CHECK_CLOSE_FRACTION(zm::C0(x, x, x, q2), -0.5 / x, 1e-14);
+
+      // one vanishing argument
+      if (std::abs(y - z) > 1e-3 * std::abs(y)) {
+         BOOST_CHECK_CLOSE_FRACTION(zm::C0(0., y, z, q2), static_cast<double>(C0_closed(0.L, y, z)), 1e-10);
+      }
+
+      // two vanishing arguments: IR divergent, divided difference with
+      // the convention B0(0, 0, 0) = 0, in any order and for z < 0
+      for (const double w : {z, -z}) {
+         const double c0 = (zm::B0(0., 0., q2) - zm::B0(w, 0., q2)) / (0. - w);
+         BOOST_CHECK_CLOSE_FRACTION(zm::C0(0., w, 0., q2), c0, 1e-14);
+         BOOST_CHECK_CLOSE_FRACTION(zm::C0(w, 0., 0., q2), c0, 1e-14);
+         BOOST_CHECK_CLOSE_FRACTION(zm::C0(0., 0., w, q2), c0, 1e-14);
+      }
+      BOOST_CHECK_EQUAL(zm::C0(0., 0., 0., q2), 0.);
+   }
+}
+
+// continuity across the switch between the series and the closed form
+BOOST_AUTO_TEST_CASE(test_C0_series)
+{
+   std::uniform_real_distribution<double> frac(0.3, 1.);
+   for (int i = 0; i < 100; i++) {
+      const double q2 = random_scale2();
+      const double x = random_signed_mass2();
+      for (const double u : {0.19999, 0.20001, 0.05, 1e-3, 1e-7}) {
+         const double uy = u * frac(rng);
+         const double y = x * (1 + uy);
+         const double z = x * (1 + u);
+         const double c0 = zm::C0(x, y, z, q2);
+         // reference: divided difference of B0 in the first argument,
+         // well conditioned for |x - y| >= 0.015 |x|
+         if (u > 0.01) {
+            BOOST_CHECK_CLOSE_FRACTION(c0, (zm::B0(x, z, q2) - zm::B0(y, z, q2)) / (x - y), 1e-11);
+         }
+         // expansion around x = y = z: -1/(2 x) (1 - (u_y + u_z)/3) + O(u^2)
+         BOOST_CHECK_SMALL(c0 * x + 0.5 * (1 - (uy + u) / 3), u * u);
+      }
+   }
+}
