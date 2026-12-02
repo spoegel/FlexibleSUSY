@@ -65,6 +65,10 @@ double F0(double x, double y, double q2) noexcept;
 double G0(double x, double y, double q2) noexcept;
 /// H0(0, x, y) = 4 B00(0, x, y) + G0(0, x, y)
 double H0(double x, double y, double q2) noexcept;
+/// C0(0,0,0; x, y, z) = (B0(0, x, y) - B0(0, y, z))/(x - z), symmetric
+/// in its arguments, the divided difference of B0 in one mass; used
+/// for the mass insertions of the symbolic 2-loop shifts
+double C0(double x, double y, double z, double q2) noexcept;
 
 } // namespace zero_momentum_loop_functions
 } // namespace flexiblesusy

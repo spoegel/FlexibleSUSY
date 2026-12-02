@@ -130,6 +130,27 @@ Returns {prototypes, definitions, tadpole array filling}.";
 CreateFreezeGoldstoneMasses::usage="Creates C++ code which keeps the
 masses of Goldstone bosons, which are massless in a reference model.";
 
+CreateConsistentShiftFunctions::usage="Creates the symbolic 2-loop
+shifts of the 1-loop tadpoles and Higgs self-energies (zero momentum,
+gaugeless Landau gauge model) for the consistent solution of the EWSB
+eqs.: the explicit dependence of the couplings plus mass insertions on
+the internal lines (rules R1-R5 of the derivation).  Arguments: the
+n-point functions, vertex rules, Higgs to EWSB eq. association, mass
+matrices of the Landau gauge model and the EWSB output parameters.
+Returns an association with the C++ code; \"Available\" is False if the
+shifts cannot be created symbolically (the numerical shifts are used
+then).";
+
+CreateEWSBJacobian::usage="Creates the C++ definition of the Jacobian
+of the tree-level EWSB eqs. w.r.t. the EWSB output parameters,
+ewsb_jacobian().  Returns {available, definition}.";
+
+C0EffPot::usage="C0 at zero external momenta for signed squared masses,
+the divided difference of B0 at zero momentum in one argument";
+
+ConsistentShiftDerivative::usage="marker in a coupling Cp[] for its
+derivative along the direction of the 2-loop shift";
+
 A0EffPot::usage="A0 at zero momentum for a signed squared mass";
 B0EffPot::usage="B0 at zero momentum for signed squared masses";
 B1EffPot::usage="B1 at zero momentum for signed squared masses";
@@ -962,12 +983,12 @@ RenameToEffPot[str_String] :=
 
 (* creates the function which fills the self-energy matrix of the
    field p in the effective potential approximation *)
-CreateEffPotSelfEnergyMatrixFunction[p_, selfEnergies_List, name_String] :=
+CreateEffPotSelfEnergyMatrixFunction[p_, selfEnergies_List, name_String, suffix_String:"_effpot"] :=
     Module[{se = Select[selfEnergies, EffPotFieldMatchQ[GetField[#], p]&], dim, fn, body},
            If[se === {},
               Return["Eigen::MatrixXd CLASSNAME::" <> name <> "() const\n{\n   return Eigen::MatrixXd(0, 0);\n}\n"]];
            dim = TreeMasses`GetDimension[p];
-           fn = CreateSelfEnergyFunctionName[p, 1] <> "_effpot";
+           fn = CreateSelfEnergyFunctionName[p, 1] <> suffix;
            body = "Eigen::MatrixXd se(" <> ToString[dim] <> ", " <> ToString[dim] <> ");\n\n" <>
                   If[dim == 1,
                      "se(0,0) = Re(" <> fn <> "(0.));\n",
@@ -1023,6 +1044,611 @@ CreateFreezeGoldstoneMasses[] :=
            freeze[g_] := (Print["Warning: cannot handle Goldstone boson ", g]; "");
            If[goldstones === {}, "(void)threshold;\n", StringJoin[freeze /@ goldstones]]
           ];
+
+(* ===================================================================
+   Symbolic 2-loop shifts of the 1-loop tadpoles and Higgs
+   self-energies for the consistent solution of the EWSB eqs.
+
+   The shift of a 1-loop quantity X (zero momentum, gaugeless Landau
+   gauge model) along the change dx of the EWSB output parameters is
+
+      dX = (explicit dependence of the couplings at fixed mixing)
+         + sum over internal lines (mass insertions),
+
+   where a mass insertion of the rotated shift matrix dM' between two
+   mass eigenstates contains the change of the masses (diagonal) and
+   of the mixing matrices (off-diagonal) of the line.  At zero momentum
+   all loop functions are divided differences of A0 and x A0, so an
+   insertion adds the two masses of the line to the divided difference:
+   A0[x,y] = B0(0;x,y), A0[x,y,z] = C0(0,0,0;x,y,z),
+   (xA0)[x,y] = -G0(0;x,y)/2, (xA0)[x,y,z] = x C0(x,y,z) + B0(y,z).
+   The rules (R1-R5) are derived and checked numerically in
+   analysis/consistent_ewsb/shift_derivation/insertion_rules.md:
+
+   - scalar line: dM' = Z dM2 Z^+, the end where the field appears
+     unconjugated (after conjugation of the coupling) is the row index;
+   - fermion line: insertion d(a,b) P_L + conj(d(b,a)) P_R with the
+     shift matrix d in the orientation of the left-handed coupling
+     Cp[bar[F_b], F_a][PL] (bar index first), d(b,a) = (U^* dM V^+)_{ab}
+     for fs_svd(M, m, U, V) and (N^* dM N^+)_{ab} for Majorana fermions.
+
+   The shift matrices are stored in members ShiftM<field> of the
+   Landau gauge class and the components of dx in members
+   ShiftDx<parameter>, see set_consistent_shift_direction().
+   =================================================================== *)
+
+ConsistentShiftDxSymbol[par_] :=
+    Symbol["SelfEnergies`ShiftDx" <> CConversion`ToValidCSymbolString[par]];
+
+ConsistentShiftMatrixName[field_] :=
+    "ShiftM" <> CConversion`ToValidCSymbolString[field];
+
+ConsistentShiftMatrixSymbol[field_] :=
+    Symbol["SelfEnergies`" <> ConsistentShiftMatrixName[field]];
+
+ConsistentShiftMatrixElement[field_, Null, Null] := ConsistentShiftMatrixSymbol[field];
+ConsistentShiftMatrixElement[field_, i_, j_] := ConsistentShiftMatrixSymbol[field][i, j];
+
+(* EWSB output parameters supported by the symbolic shifts: real
+   parameters without explicit indices *)
+ConsistentShiftOutputSupportedQ[par:(_Symbol | _[_Symbol])] :=
+    !MatchQ[par, (Re | Im)[_]] && Parameters`IsRealParameter[par];
+ConsistentShiftOutputSupportedQ[_] := False;
+
+(* derivative of expr along the direction dx of the (real) EWSB output
+   parameters, with the mixing matrices held fixed *)
+ConsistentShiftAlongDirection[expr_, outputs_List] :=
+    Module[{eps, rules, result},
+           rules = Join @@ ({Susyno`LieGroups`conj[#] -> # + eps ConsistentShiftDxSymbol[#],
+                             SARAH`Conj[#] -> # + eps ConsistentShiftDxSymbol[#],
+                             Conjugate[#] -> # + eps ConsistentShiftDxSymbol[#],
+                             Re[#] -> # + eps ConsistentShiftDxSymbol[#],
+                             Im[#] -> 0,
+                             # -> # + eps ConsistentShiftDxSymbol[#]}& /@ outputs);
+           result = D[expr /. rules, eps] /. eps -> 0;
+           If[!FreeQ[result, Derivative | eps], $Failed, result]
+          ];
+
+ConsistentShiftDerivativeCp[SARAH`Cp[args__][l_]] := SARAH`Cp[SelfEnergies`ConsistentShiftDerivative, args][l];
+ConsistentShiftDerivativeCp[SARAH`Cp[args__]] := SARAH`Cp[SelfEnergies`ConsistentShiftDerivative, args];
+ConsistentShiftDerivativeCp[Susyno`LieGroups`conj[c_]] := Susyno`LieGroups`conj[ConsistentShiftDerivativeCp[c]];
+
+ConsistentShiftCouplingQ[_SARAH`Cp | _SARAH`Cp[_] | Susyno`LieGroups`conj[_SARAH`Cp | _SARAH`Cp[_]]] := True;
+ConsistentShiftCouplingQ[_] := False;
+
+(* coupling without conjugation and its argument list *)
+ConsistentShiftCouplingCore[Susyno`LieGroups`conj[c_]] := c;
+ConsistentShiftCouplingCore[c_] := c;
+ConsistentShiftCouplingArgs[SARAH`Cp[args__][_]] := {args};
+ConsistentShiftCouplingArgs[SARAH`Cp[args__]] := {args};
+
+ConsistentShiftReplaceCouplingArg[c_, pos_Integer, new_] :=
+    Module[{conjQ = MatchQ[c, HoldPattern[Susyno`LieGroups`conj[_]]], core, res},
+           core = ConsistentShiftCouplingCore[c];
+           res = If[MatchQ[core, SARAH`Cp[__][_]],
+                    (SARAH`Cp @@ ReplacePart[ConsistentShiftCouplingArgs[core], pos -> new])[core[[1]]],
+                    SARAH`Cp @@ ReplacePart[ConsistentShiftCouplingArgs[core], pos -> new]];
+           If[conjQ, Susyno`LieGroups`conj[res], res]
+          ];
+
+(* internal line {field, index} of a loop function argument *)
+ConsistentShiftLine[CConversion`SignedSqr[FlexibleSUSY`M[f_]]] := ConsistentShiftLine[f];
+ConsistentShiftLine[SARAH`Mass2[f_]] := ConsistentShiftLine[f];
+ConsistentShiftLine[FlexibleSUSY`M[f_]^2] := ConsistentShiftLine[f];
+ConsistentShiftLine[f_[{i_}]] := {f, i};
+ConsistentShiftLine[f_Symbol] := {f, Null};
+ConsistentShiftLine[_] := $Failed;
+
+ConsistentShiftTarget[{f_, Null}] := f;
+ConsistentShiftTarget[{f_, i_}] := f[{i}];
+
+ConsistentShiftWithIndex[{f_, Null}, _] := f;
+ConsistentShiftWithIndex[{f_, _}, j_] := f[{j}];
+
+ConsistentShiftMass[line_] := FlexibleSUSY`M[ConsistentShiftTarget[line]];
+ConsistentShiftMass2[line:{f_, _}] :=
+    If[TreeMasses`IsScalar[f],
+       CConversion`SignedSqr[FlexibleSUSY`M[ConsistentShiftTarget[line]]],
+       SARAH`Mass2[ConsistentShiftTarget[line]]];
+
+ConsistentShiftIndexCounter = 0;
+ConsistentShiftNewIndex[] := Symbol["SelfEnergies`gS" <> ToString[++ConsistentShiftIndexCounter]];
+
+(* occurrences {factor position, argument position, effectively
+   conjugated, barred} of the line in the couplings of a monomial *)
+ConsistentShiftOccurrences[factors_List, line_] :=
+    Module[{target = ConsistentShiftTarget[line], occ = {}, k, p, c, args, conjQ},
+           For[k = 1, k <= Length[factors], k++,
+               c = factors[[k]];
+               If[!ConsistentShiftCouplingQ[c], Continue[]];
+               conjQ = MatchQ[c, HoldPattern[Susyno`LieGroups`conj[_]]];
+               args = ConsistentShiftCouplingArgs[ConsistentShiftCouplingCore[c]];
+               For[p = 1, p <= Length[args], p++,
+                   Which[args[[p]] === target,
+                         AppendTo[occ, {k, p, conjQ, False}],
+                         args[[p]] === Susyno`LieGroups`conj[target],
+                         AppendTo[occ, {k, p, !conjQ, False}],
+                         args[[p]] === SARAH`bar[target],
+                         AppendTo[occ, {k, p, conjQ, True}]
+                        ];
+                  ];
+              ];
+           occ
+          ];
+
+(* replaces the index of the occurrence occ of the line by j *)
+ConsistentShiftReindex[factors_List, occ_, line_, j_] :=
+    Module[{k = occ[[1]], p = occ[[2]], c, arg},
+           c = factors[[k]];
+           arg = ConsistentShiftCouplingArgs[ConsistentShiftCouplingCore[c]][[p]];
+           ReplacePart[factors, k -> ConsistentShiftReplaceCouplingArg[c, p,
+               arg /. ConsistentShiftTarget[line] -> ConsistentShiftWithIndex[line, j]]]
+          ];
+
+ConsistentShiftAppendSum[sums_List, {_, Null}, _] := sums;
+ConsistentShiftAppendSum[sums_List, {f_, _}, j_] := Append[sums, {j, 1, TreeMasses`GetDimension[f]}];
+
+(* R1-R3: mass insertion on the scalar line in slot `slot' of the loop
+   function at position lfPos *)
+ConsistentShiftScalarInsertion[{sums_List, factors_List}, lfPos_Integer, slot_Integer, line_] :=
+    Module[{occ, newIdx, chosen, kept, fac = factors, lf, xi, xj, newLf, weight, i = line[[2]]},
+           newIdx = If[i === Null, Null, ConsistentShiftNewIndex[]];
+           (* one-dimensional fields carry no index (and may run on both
+              lines of a diagram): the insertion only changes the loop
+              function and adds the 1x1 shift *)
+           If[i =!= Null,
+              occ = ConsistentShiftOccurrences[factors, line];
+              If[Length[occ] =!= 2, Return[$Failed]];
+              (* the effectively conjugated end gets the new index *)
+              chosen = If[Count[occ[[All,3]], True] === 1, First[Select[occ, #[[3]]&]], occ[[2]]];
+              fac = ConsistentShiftReindex[fac, chosen, line, newIdx];
+             ];
+           lf = fac[[lfPos]];
+           xi = lf[[slot]];
+           xj = If[i === Null, xi, xi /. ConsistentShiftTarget[line] -> ConsistentShiftWithIndex[line, newIdx]];
+           newLf = Which[
+               Head[lf] === SelfEnergies`A0EffPot,
+               SelfEnergies`B0EffPot[xi, xj],
+               Head[lf] === SelfEnergies`B0EffPot,
+               SelfEnergies`C0EffPot @@ Insert[List @@ lf, xj, slot + 1],
+               True, Return[$Failed]
+           ];
+           fac = ReplacePart[fac, lfPos -> newLf];
+           weight = ConsistentShiftMatrixElement[line[[1]], i, newIdx];
+           {ConsistentShiftAppendSum[sums, line, newIdx], (Times @@ fac) weight}
+          ];
+
+(* R4: mass insertion in the fermion tadpole
+   kappa m_a A0(x_a) Cp[..., bar[F_a], F_a][X] *)
+ConsistentShiftFermionTadpole[{sums_List, factors_List}, lfPos_Integer, line_] :=
+    Module[{mPos, cPos, occ, barOcc, fac, newIdx, i = line[[2]], c, chir, rest,
+            ma, mb, xa, xb, lineB, d, db},
+           mPos = Flatten[Position[factors, ConsistentShiftMass[line], {1}]];
+           cPos = Flatten[Position[factors, _?ConsistentShiftCouplingQ, {1}, Heads -> False]];
+           If[Length[mPos] =!= 1 || Length[cPos] =!= 1, Return[$Failed]];
+           c = factors[[First[cPos]]];
+           If[!MatchQ[c, SARAH`Cp[__][SARAH`PL | SARAH`PR]], Return[$Failed]];
+           chir = c[[1]];
+           occ = ConsistentShiftOccurrences[factors, line];
+           If[Length[occ] =!= 2, Return[$Failed]];
+           (* bar end: the barred occurrence (Dirac) or the first one (Majorana) *)
+           barOcc = If[Count[occ[[All,4]], True] === 1, First[Select[occ, #[[4]]&]], occ[[1]]];
+           newIdx = If[i === Null, Null, ConsistentShiftNewIndex[]];
+           fac = If[i === Null, factors, ConsistentShiftReindex[factors, barOcc, line, newIdx]];
+           c = fac[[First[cPos]]];
+           rest = Times @@ Delete[fac, List /@ Join[{lfPos}, mPos, cPos]];
+           lineB = If[i === Null, line, {line[[1]], newIdx}];
+           ma = ConsistentShiftMass[line];   mb = ConsistentShiftMass[lineB];
+           xa = ConsistentShiftMass2[line];  xb = ConsistentShiftMass2[lineB];
+           (* d = delta_{ab} = d(bar a, field b), db = conj(d(bar b, field a)),
+              with a = field index (i), b = bar index (new) *)
+           d  = ConsistentShiftMatrixElement[line[[1]], i, newIdx];
+           db = Susyno`LieGroups`conj[ConsistentShiftMatrixElement[line[[1]], newIdx, i]];
+           {ConsistentShiftAppendSum[sums, line, newIdx],
+            rest c If[chir === SARAH`PL,
+                      d  ma mb SelfEnergies`B0EffPot[xa, xb] - db SelfEnergies`G0EffPot[xa, xb]/2,
+                      db ma mb SelfEnergies`B0EffPot[xa, xb] - d  SelfEnergies`G0EffPot[xa, xb]/2]}
+          ];
+
+(* T3 structure of the FFS self-energy with one insertion, for the trace
+   chiralities {s1, s2} of the two vertices (L or R), masses
+   {m1, m2, m3} = (inserted line before/after the insertion, other line),
+   squared masses {x1, x2, x3} and insertion d P_L + db P_R *)
+ConsistentShiftT3[{s1_, s2_}, {m1_, m2_, m3_}, {x1_, x2_, x3_}, d_, db_] :=
+    Module[{X3 = x1 SelfEnergies`C0EffPot[x1, x2, x3] + SelfEnergies`B0EffPot[x2, x3],
+            C3 = SelfEnergies`C0EffPot[x1, x2, x3]},
+           Switch[{s1, s2},
+                  {"L", "R"}, 2 (m1 d + m2 db) X3,
+                  {"R", "L"}, 2 (m2 d + m1 db) X3,
+                  {"L", "L"}, 2 (m3 db X3 + m1 m2 m3 d C3),
+                  {"R", "R"}, 2 (m3 d X3 + m1 m2 m3 db C3)]
+          ];
+
+(* R5: mass insertions in the FFS self-energy monomials
+   kappa G0(x_b, x_a) Cp1[X] conj[Cp2[Y]]  or
+   kappa m_b m_a B0(x_b, x_a) Cp1[X] conj[Cp2[Y]],
+   vertex 1: Cp1 = Cp[..., bar[F1_b], F2_a], vertex 2: conj of Cp2 *)
+ConsistentShiftFermionSelfEnergy[{sums_List, factors_List}, lfPos_Integer, shifted_List] :=
+    Module[{lf = factors[[lfPos]], type, c1Pos, c2Pos, c1, c2, args1, ferm, barLine, fieldLine,
+            occBar, occField, mPos, rest, lambda, X, Y, result = {}, newIdx, fac, d, db,
+            lineN, s1, s2},
+           type = Head[lf];
+           c1Pos = Flatten[Position[factors, SARAH`Cp[__][SARAH`PL | SARAH`PR], {1}, Heads -> False]];
+           c2Pos = Flatten[Position[factors, Susyno`LieGroups`conj[SARAH`Cp[__][SARAH`PL | SARAH`PR]], {1}, Heads -> False]];
+           If[Length[c1Pos] =!= 1 || Length[c2Pos] =!= 1, Return[$Failed]];
+           c1 = factors[[First[c1Pos]]];  c2 = factors[[First[c2Pos]]];
+           X = c1[[1]];  Y = c2[[1, 1]];
+           args1 = ConsistentShiftCouplingArgs[c1];
+           ferm = Select[args1, TreeMasses`IsFermion];
+           If[Length[ferm] =!= 2, Return[$Failed]];
+           (* bar line: barred field (Dirac) or the first one (Majorana) *)
+           If[MatchQ[ferm[[1]], HoldPattern[SARAH`bar[_]]] || !MatchQ[ferm[[2]], HoldPattern[SARAH`bar[_]]],
+              barLine = ConsistentShiftLine[ferm[[1]] /. SARAH`bar[f_] :> f];
+              fieldLine = ConsistentShiftLine[ferm[[2]] /. SARAH`bar[f_] :> f],
+              barLine = ConsistentShiftLine[ferm[[2]] /. SARAH`bar[f_] :> f];
+              fieldLine = ConsistentShiftLine[ferm[[1]] /. SARAH`bar[f_] :> f]
+             ];
+           If[barLine === $Failed || fieldLine === $Failed, Return[$Failed]];
+           mPos = Which[
+               type =!= SelfEnergies`B0EffPot, {},
+               (* the same one-dimensional fermion on both lines: m^2 *)
+               barLine === fieldLine,
+               Flatten[Position[factors, ConsistentShiftMass[barLine]^2, {1}]],
+               True,
+               Join[Flatten[Position[factors, ConsistentShiftMass[barLine], {1}]],
+                    Flatten[Position[factors, ConsistentShiftMass[fieldLine], {1}]]]];
+           If[type === SelfEnergies`B0EffPot && Length[DeleteDuplicates[mPos]] =!= If[barLine === fieldLine, 1, 2],
+              Return[$Failed]];
+           rest = Times @@ Delete[factors, List /@ Join[{lfPos, First[c1Pos], First[c2Pos]}, mPos]];
+           lambda = If[type === SelfEnergies`G0EffPot, -rest, rest/2];
+           (* occurrence positions of the two lines in the couplings: the
+              bar line is the first fermion argument of the pair in both
+              couplings, the field line the second *)
+           occBar   = Select[ConsistentShiftOccurrences[factors, barLine],   MemberQ[{First[c1Pos], First[c2Pos]}, #[[1]]]&];
+           occField = Select[ConsistentShiftOccurrences[factors, fieldLine], MemberQ[{First[c1Pos], First[c2Pos]}, #[[1]]]&];
+           (* the same indexed line on both sides does not occur in SARAH's diagrams *)
+           If[barLine === fieldLine && barLine[[2]] =!= Null, Return[$Failed]];
+           If[(barLine[[2]] =!= Null && Length[occBar] =!= 2) ||
+              (fieldLine[[2]] =!= Null && Length[occField] =!= 2), Return[$Failed]];
+           (* field line insertion: from a (vertex 1) to a' (vertex 2) *)
+           If[MemberQ[shifted, fieldLine[[1]]],
+              newIdx = If[fieldLine[[2]] === Null, Null, ConsistentShiftNewIndex[]];
+              fac = If[newIdx === Null, factors,
+                       ConsistentShiftReindex[factors, First[Select[occField, #[[1]] === First[c2Pos]&]], fieldLine, newIdx]];
+              lineN = If[newIdx === Null, fieldLine, {fieldLine[[1]], newIdx}];
+              d  = ConsistentShiftMatrixElement[fieldLine[[1]], fieldLine[[2]], newIdx];
+              db = Susyno`LieGroups`conj[ConsistentShiftMatrixElement[fieldLine[[1]], newIdx, fieldLine[[2]]]];
+              s1 = If[X === SARAH`PL, "L", "R"];
+              s2 = If[Y === SARAH`PL, "R", "L"];
+              AppendTo[result,
+                 {ConsistentShiftAppendSum[sums, fieldLine, newIdx],
+                  lambda fac[[First[c1Pos]]] fac[[First[c2Pos]]] *
+                  ConsistentShiftT3[{s1, s2},
+                     {ConsistentShiftMass[fieldLine], ConsistentShiftMass[lineN], ConsistentShiftMass[barLine]},
+                     {ConsistentShiftMass2[fieldLine], ConsistentShiftMass2[lineN], ConsistentShiftMass2[barLine]},
+                     d, db]}];
+             ];
+           (* bar line insertion: from d (vertex 2) to e (vertex 1) *)
+           If[MemberQ[shifted, barLine[[1]]],
+              newIdx = If[barLine[[2]] === Null, Null, ConsistentShiftNewIndex[]];
+              fac = If[newIdx === Null, factors,
+                       ConsistentShiftReindex[factors, First[Select[occBar, #[[1]] === First[c1Pos]&]], barLine, newIdx]];
+              lineN = If[newIdx === Null, barLine, {barLine[[1]], newIdx}];
+              d  = ConsistentShiftMatrixElement[barLine[[1]], barLine[[2]], newIdx];
+              db = Susyno`LieGroups`conj[ConsistentShiftMatrixElement[barLine[[1]], newIdx, barLine[[2]]]];
+              s1 = If[Y === SARAH`PR, "L", "R"];
+              s2 = If[X === SARAH`PL, "L", "R"];
+              AppendTo[result,
+                 {ConsistentShiftAppendSum[sums, barLine, newIdx],
+                  lambda fac[[First[c1Pos]]] fac[[First[c2Pos]]] *
+                  ConsistentShiftT3[{s1, s2},
+                     {ConsistentShiftMass[barLine], ConsistentShiftMass[lineN], ConsistentShiftMass[fieldLine]},
+                     {ConsistentShiftMass2[barLine], ConsistentShiftMass2[lineN], ConsistentShiftMass2[fieldLine]},
+                     d, db]}];
+             ];
+           result
+          ];
+
+ConsistentShiftLoopFunctionQ[f_] :=
+    MatchQ[f, (SelfEnergies`A0EffPot | SelfEnergies`B0EffPot | SelfEnergies`B1EffPot |
+               SelfEnergies`B00EffPot | SelfEnergies`B22EffPot | SelfEnergies`F0EffPot |
+               SelfEnergies`G0EffPot | SelfEnergies`H0EffPot)[__]];
+
+ConsistentShiftFieldSymbols[c_?ConsistentShiftCouplingQ] :=
+    ConsistentShiftCouplingArgs[ConsistentShiftCouplingCore[c]] /.
+        {Susyno`LieGroups`conj[f_] :> f, SARAH`bar[f_] :> f} /. f_[{__}] :> f;
+
+ConsistentShiftVectorOrGhostQ[fields_List] :=
+    Or @@ ((TreeMasses`IsVector[#] || TreeMasses`IsGhost[#])& /@ Select[fields, MatchQ[#, _Symbol]&]);
+
+(* shift of one monomial {sums, body}; returns a list of {sums, body}
+   or $Failed *)
+ConsistentShiftMonomial[{sums_List, mono_}, shifted_List, dependentCps_List] :=
+    Module[{factors = If[Head[mono] === Times, List @@ mono, {mono}], lfPos, lf, lines,
+            result = {}, k, ins},
+           (* diagrams with vector bosons or ghosts vanish in the gaugeless limit *)
+           If[ConsistentShiftVectorOrGhostQ[Join @@ (ConsistentShiftFieldSymbols /@ Select[factors, ConsistentShiftCouplingQ])],
+              Return[{}]];
+           (* explicit dependence of the couplings (product rule) *)
+           For[k = 1, k <= Length[factors], k++,
+               (* the vertex rules have pattern left-hand sides *)
+               If[ConsistentShiftCouplingQ[factors[[k]]] && dependentCps =!= {} &&
+                  MatchQ[ConsistentShiftCouplingCore[factors[[k]]], Alternatives @@ dependentCps],
+                  AppendTo[result, {sums, Times @@ ReplacePart[factors, k -> ConsistentShiftDerivativeCp[factors[[k]]]]}]
+                 ];
+              ];
+           lfPos = Flatten[Position[factors, _?ConsistentShiftLoopFunctionQ, {1}, Heads -> False]];
+           If[Length[lfPos] =!= 1, Return[$Failed]];
+           lfPos = First[lfPos];
+           lf = factors[[lfPos]];
+           lines = ConsistentShiftLine /@ (List @@ lf);
+           If[MemberQ[lines, $Failed], Return[$Failed]];
+           Which[
+               (* scalar lines: tadpole (SSS), SSSS and SSS self-energies *)
+               And @@ (TreeMasses`IsScalar[#[[1]]]& /@ lines) &&
+               MatchQ[Head[lf], SelfEnergies`A0EffPot | SelfEnergies`B0EffPot],
+               For[k = 1, k <= Length[lines], k++,
+                   If[MemberQ[shifted, lines[[k,1]]],
+                      ins = ConsistentShiftScalarInsertion[{sums, factors}, lfPos, k, lines[[k]]];
+                      If[ins === $Failed, Return[$Failed, Module]];
+                      AppendTo[result, ins];
+                     ];
+                  ],
+               (* fermion tadpole *)
+               Length[lines] === 1 && TreeMasses`IsFermion[lines[[1,1]]] && Head[lf] === SelfEnergies`A0EffPot,
+               If[MemberQ[shifted, lines[[1,1]]],
+                  ins = ConsistentShiftFermionTadpole[{sums, factors}, lfPos, lines[[1]]];
+                  If[ins === $Failed, Return[$Failed]];
+                  AppendTo[result, ins];
+                 ],
+               (* FFS self-energy *)
+               Length[lines] === 2 && And @@ (TreeMasses`IsFermion[#[[1]]]& /@ lines) &&
+               MatchQ[Head[lf], SelfEnergies`G0EffPot | SelfEnergies`B0EffPot],
+               If[MemberQ[shifted, lines[[1,1]]] || MemberQ[shifted, lines[[2,1]]],
+                  ins = ConsistentShiftFermionSelfEnergy[{sums, factors}, lfPos, shifted];
+                  If[ins === $Failed, Return[$Failed]];
+                  result = Join[result, ins];
+                 ],
+               True,
+               Return[$Failed]
+           ];
+           result
+          ];
+
+ConsistentShiftNestSums[{sums_List, body_}] :=
+    Fold[SARAH`sum[#2[[1]], #2[[2]], #2[[3]], #1]&, body, Reverse[sums]];
+
+(* shift of a 1-loop expression in the effective potential approximation *)
+ConsistentShiftExpression[expr_, shifted_List, dependentCps_List] :=
+    Module[{terms, monomials, shifts},
+           terms = SplitSums[expr];
+           monomials = Join @@ ((Function[t, {t[[1]], #}& /@
+                                    If[Head[#] === Plus, List @@ #, {#}]&[Expand[t[[2]]]]]) /@ terms);
+           shifts = ConsistentShiftMonomial[#, shifted, dependentCps]& /@ monomials;
+           If[MemberQ[shifts, $Failed],
+              Print["   unsupported diagram for the symbolic 2-loop shifts: ",
+                    InputForm[First[Pick[monomials, shifts, $Failed]][[2]]]];
+              Return[$Failed]];
+           Total[ConsistentShiftNestSums /@ (Join @@ shifts)]
+          ];
+
+(* mixing of a mass matrix: {} (none), Z (scalars, Majorana) or {U, V} (Dirac) *)
+ConsistentShiftRotationCode[field_, mixing_, dim_Integer] :=
+    Module[{name = ConsistentShiftMatrixName[field], fieldStr = CConversion`ToValidCSymbolString[field],
+            mtype = "Eigen::Matrix<std::complex<double>," <> ToString[dim] <> "," <> ToString[dim] <> ">"},
+           "{\n" <> IndentText[
+               "const auto dm = get_shift_mass_matrix_" <> fieldStr <> "();\n" <>
+               Which[
+                   dim == 1,
+                   name <> " = dm;\n",
+                   TreeMasses`IsScalar[field] && Head[mixing] === Symbol,
+                   "const " <> mtype <> " Z = get_" <> CConversion`ToValidCSymbolString[mixing] <>
+                   "().template cast<std::complex<double> >();\n" <>
+                   name <> " = Z * dm * Z.adjoint();\n",
+                   TreeMasses`IsFermion[field] && Head[mixing] === List && Length[mixing] === 2,
+                   "const " <> mtype <> " U = get_" <> CConversion`ToValidCSymbolString[mixing[[1]]] <>
+                   "().template cast<std::complex<double> >();\n" <>
+                   "const " <> mtype <> " V = get_" <> CConversion`ToValidCSymbolString[mixing[[2]]] <>
+                   "().template cast<std::complex<double> >();\n" <>
+                   "// orientation of the left-handed coupling: (bar, field)\n" <>
+                   name <> " = (U.conjugate() * dm * V.adjoint()).transpose();\n",
+                   TreeMasses`IsFermion[field] && Head[mixing] === Symbol,
+                   "const " <> mtype <> " N = get_" <> CConversion`ToValidCSymbolString[mixing] <>
+                   "().template cast<std::complex<double> >();\n" <>
+                   name <> " = N.conjugate() * dm * N.adjoint();\n",
+                   True, Return[$Failed]
+               ]] <> "}\n"
+          ];
+
+(* zeros the shift matrices within the blocks of massless (frozen)
+   Goldstone bosons, as freeze_goldstone_masses() *)
+ConsistentShiftFreezeCode[field_, goldstones_List] :=
+    Module[{name = ConsistentShiftMatrixName[field], fieldStr = CConversion`ToValidCSymbolString[field],
+            idx = Cases[goldstones, field[{i_Integer}] :> i - 1], n},
+           n = Length[idx];
+           Which[
+               MemberQ[goldstones, field],
+               "if (std::abs(SignedSqr(M" <> fieldStr <> ")) < threshold) {\n   " <> name <> " = 0.;\n}\n",
+               n > 0,
+               "{\n" <> IndentText[
+                   "const std::array<int," <> ToString[n] <> "> goldstones{" <>
+                   StringRiffle[ToString /@ idx, ", "] <> "};\n" <>
+                   "std::array<bool," <> ToString[n] <> "> frozen{};\n" <>
+                   "for (int k = 0; k < " <> ToString[n] <> "; k++) {\n" <>
+                   "   frozen[k] = std::abs(SignedSqr(M" <> fieldStr <> "(goldstones[k]))) < threshold;\n}\n" <>
+                   "for (int k = 0; k < " <> ToString[n] <> "; k++) {\n" <>
+                   "   for (int l = 0; l < " <> ToString[n] <> "; l++) {\n" <>
+                   "      if (frozen[k] && frozen[l]) {\n" <>
+                   "         " <> name <> "(goldstones[k], goldstones[l]) = 0.;\n" <>
+                   "      }\n   }\n}\n"] <> "}\n",
+               True, ""
+           ]
+          ];
+
+ConsistentShiftMassMatrixFunction[field_, dmm_, dim_Integer] :=
+    Module[{matrix = dmm, fieldStr = CConversion`ToValidCSymbolString[field], type, body, i, k},
+           matrix = TreeMasses`StripGenerators[matrix, {SARAH`ct1, SARAH`ct2, SARAH`ct3, SARAH`ct4}];
+           If[dim == 1 && MatrixQ[matrix], matrix = matrix[[1,1]]];
+           type = If[dim == 1, "std::complex<double>",
+                     "Eigen::Matrix<std::complex<double>," <> ToString[dim] <> "," <> ToString[dim] <> ">"];
+           body = Parameters`CreateLocalConstRefsForInputParameters[matrix, "LOCALINPUT"] <> "\n" <>
+                  type <> " dm" <> If[dim == 1, ";\n", "(" <> type <> "::Zero());\n"];
+           If[dim == 1,
+              body = body <> "dm = " <> CConversion`RValueToCFormString[matrix] <> ";\n",
+              For[i = 1, i <= dim, i++,
+                  For[k = 1, k <= dim, k++,
+                      If[matrix[[i,k]] =!= 0,
+                         body = body <> "dm(" <> ToString[i-1] <> "," <> ToString[k-1] <> ") = " <>
+                                CConversion`RValueToCFormString[matrix[[i,k]]] <> ";\n"];
+                     ];
+                 ];
+             ];
+           body = body <> "\nreturn dm;\n";
+           {type <> " get_shift_mass_matrix_" <> fieldStr <> "() const;\n",
+            type <> " CLASSNAME::get_shift_mass_matrix_" <> fieldStr <> "() const\n{\n" <>
+            IndentText[WrapLines[body]] <> "}\n\n"}
+          ];
+
+ConsistentShiftsUnavailable[reason_String] :=
+    (If[FlexibleSUSY`UseHiggs2Loop === True,
+        Print["Note: the 2-loop shifts of the consistent EWSB solution are calculated numerically: ", reason]];
+     <|"Available" -> False, "Prototypes" -> "", "Members" -> "",
+       "Functions" -> "Eigen::MatrixXd CLASSNAME::self_energy_hh_1loop_shift_matrix() const\n{\n   return Eigen::MatrixXd(0, 0);\n}\n\n" <>
+                      "Eigen::MatrixXd CLASSNAME::self_energy_Ah_1loop_shift_matrix() const\n{\n   return Eigen::MatrixXd(0, 0);\n}\n",
+       "SetDirection" -> "(void)dx;\n", "FillTadpoles" -> ""|>);
+
+CreateConsistentShiftFunctions[nPointFunctions_List, vertexRules_List, higgsAndIdx_List,
+                               massMatrices_List, outputs_List] :=
+    Module[{higgs = SARAH`HiggsBoson, pseudo = If[ValueQ[SARAH`PseudoScalar], SARAH`PseudoScalar, Null],
+            relevant, relevantVertexRules, dependentRules, dependentCps, derivVertexFunctions,
+            vertexFunctionNames, shiftedMatrices = {}, shifted, nPF, shiftNPFs = {}, mm, field, mixing, dim,
+            dmm, prototypes = "", definitions = "", members = "", setDirection = "", proto, def, code,
+            goldstones, fillTadpoles, seHiggs, sePseudo, i},
+           If[FlexibleSUSY`UseHiggs2Loop =!= True,
+              Return[ConsistentShiftsUnavailable["no auto-generated 2-loop Higgs mass corrections"]]];
+           If[!(And @@ (ConsistentShiftOutputSupportedQ /@ outputs)),
+              Return[ConsistentShiftsUnavailable["EWSB output parameters " <> ToString[InputForm[outputs]] <>
+                                                 " (only real parameters are supported)"]]];
+           relevant = Select[nPointFunctions,
+                             (Head[#] === SelfEnergies`Tadpole && EffPotFieldMatchQ[GetField[#], higgs]) ||
+                             (Head[#] === SelfEnergies`FSSelfEnergy && EffPotFieldMatchQ[GetField[#], higgs]) ||
+                             (pseudo =!= Null && Head[#] === SelfEnergies`FSSelfEnergy && EffPotFieldMatchQ[GetField[#], pseudo])&];
+           relevant = ToEffPotNPointFunction /@ relevant;
+           relevantVertexRules = Cases[vertexRules, r:(Rule[a_,b_] /; !FreeQ[relevant,a]) :> r];
+           (* explicit derivatives of the couplings which depend on the EWSB output parameters *)
+           dependentRules = Select[relevantVertexRules, !FreeQ[#[[2]], Alternatives @@ outputs]&];
+           dependentRules = (ConsistentShiftDerivativeCp[#[[1]]] -> ConsistentShiftAlongDirection[#[[2]], outputs])& /@ dependentRules;
+           If[MemberQ[dependentRules[[All,2]], $Failed],
+              Return[ConsistentShiftsUnavailable["derivative of a coupling"]]];
+           dependentRules = Select[dependentRules, #[[2]] =!= 0&];
+           dependentCps = dependentRules[[All,1]] /. SARAH`Cp[SelfEnergies`ConsistentShiftDerivative, args__] :> SARAH`Cp[args];
+           (* shift matrices of the scalar and fermion fields whose mass matrices depend on the outputs *)
+           For[i = 1, i <= Length[massMatrices], i++,
+               mm = TreeMasses`GetMassMatrix[massMatrices[[i]]];
+               field = TreeMasses`GetMassEigenstate[massMatrices[[i]]];
+               mixing = TreeMasses`GetMixingMatrixSymbol[massMatrices[[i]]];
+               If[!(TreeMasses`IsScalar[field] || TreeMasses`IsFermion[field]) || FreeQ[mm, Alternatives @@ outputs],
+                  Continue[]];
+               dmm = ConsistentShiftAlongDirection[mm, outputs];
+               If[dmm === $Failed, Return[ConsistentShiftsUnavailable["derivative of the mass matrix of " <> ToString[field]], Module]];
+               If[(dmm /. 0. -> 0) === 0 || (MatrixQ[dmm] && Union[Flatten[dmm]] === {0}), Continue[]];
+               dim = TreeMasses`GetDimension[field];
+               If[dim > 1 && (mixing === Null || mixing === {}),
+                  Return[ConsistentShiftsUnavailable["unmixed field " <> ToString[field]], Module]];
+               AppendTo[shiftedMatrices, {field, mixing, dmm, dim}];
+              ];
+           shifted = shiftedMatrices[[All,1]];
+           (* shifted n-point functions *)
+           For[i = 1, i <= Length[relevant], i++,
+               nPF = relevant[[i]];
+               code = ConsistentShiftExpression[GetExpression[nPF], shifted, dependentCps];
+               If[code === $Failed,
+                  Return[ConsistentShiftsUnavailable["unsupported diagram in " <> ToString[GetField[nPF]]], Module]];
+               AppendTo[shiftNPFs, Head[nPF][GetField[nPF], code]];
+              ];
+           (* coupling functions *)
+           derivVertexFunctions = CreateVertexExpressions[dependentRules];
+           vertexFunctionNames = Join[CreateVertexExpressions[relevantVertexRules][[3]], derivVertexFunctions[[3]]];
+           prototypes = derivVertexFunctions[[1]];
+           definitions = derivVertexFunctions[[2]];
+           Do[
+               {proto, def} = CreateNPointFunction[n, vertexFunctionNames, 1];
+               prototypes = prototypes <> RenameToShift[proto];
+               definitions = definitions <> RenameToShift[def];
+               , {n, shiftNPFs}];
+           (* shift matrices *)
+           goldstones = DeleteDuplicates[TreeMasses`GetGoldstoneBosons[] /.
+                                         {Susyno`LieGroups`conj -> Identity, SARAH`bar -> Identity}];
+           setDirection = StringJoin[(CConversion`ToValidCSymbolString[ConsistentShiftDxSymbol[outputs[[#]]]] <>
+                                      " = dx(" <> ToString[# - 1] <> ");\n")& /@ Range[Length[outputs]]] <> "\n";
+           members = StringJoin[("double " <> CConversion`ToValidCSymbolString[ConsistentShiftDxSymbol[#]] <> "{};\n")& /@ outputs];
+           Do[
+               {field, mixing, dmm, dim} = sm;
+               {proto, def} = ConsistentShiftMassMatrixFunction[field, dmm, dim];
+               prototypes = prototypes <> proto;
+               definitions = definitions <> def;
+               members = members <>
+                         If[dim == 1, "std::complex<double> ",
+                            "Eigen::Matrix<std::complex<double>," <> ToString[dim] <> "," <> ToString[dim] <> "> "] <>
+                         ConsistentShiftMatrixName[field] <> "{};\n";
+               code = ConsistentShiftRotationCode[field, mixing, dim];
+               If[code === $Failed, Return[ConsistentShiftsUnavailable["mixing of " <> ToString[field]], Module]];
+               setDirection = setDirection <> code <> ConsistentShiftFreezeCode[field, goldstones];
+               , {sm, shiftedMatrices}];
+           fillTadpoles = RenameToShift[FillArrayWithLoopTadpoles[1, higgsAndIdx, "tadpole", "+", ""]];
+           seHiggs = CreateEffPotSelfEnergyMatrixFunction[higgs, shiftNPFs, "self_energy_hh_1loop_shift_matrix", "_shift"];
+           sePseudo = If[pseudo === Null,
+                         "Eigen::MatrixXd CLASSNAME::self_energy_Ah_1loop_shift_matrix() const\n{\n   return Eigen::MatrixXd(0, 0);\n}\n",
+                         CreateEffPotSelfEnergyMatrixFunction[pseudo, shiftNPFs, "self_energy_Ah_1loop_shift_matrix", "_shift"]];
+           Print["   symbolic 2-loop shifts: ", Length[shifted], " shifted fields ", shifted, ", ",
+                 Length[dependentRules], " coupling derivatives"];
+           <|"Available" -> True,
+             "Prototypes" -> prototypes,
+             "Functions" -> definitions <> "\n" <> seHiggs <> "\n" <> sePseudo,
+             "Members" -> members,
+             "SetDirection" -> setDirection,
+             "FillTadpoles" -> fillTadpoles|>
+          ];
+
+Utils`MakeUnknownInputDefinition[CreateConsistentShiftFunctions];
+
+RenameToShift[str_String] :=
+    StringReplace[str, RegularExpression["(tadpole|self_energy)_([A-Za-z0-9]+)_1loop\\("] -> "$1_$2_1loop_shift("];
+
+(* Jacobian of the tree-level EWSB eqs. w.r.t. the EWSB output
+   parameters, J(i,j) = d eq_i / d x_j, which gives the direction of
+   the 2-loop shifts, dx = J^-1 t (the tree-level EWSB eqs. with loop
+   tadpoles t read eq(x) = t) *)
+CreateEWSBJacobian[ewsbEquations_List, outputs_List] :=
+    Module[{n = Length[ewsbEquations], eqs, body = "", i, j, d, type, dxs},
+           If[n =!= Length[outputs] || n == 0 ||
+              !(And @@ (ConsistentShiftOutputSupportedQ /@ outputs)),
+              Return[{False, "Eigen::Matrix<double," <> ToString[n] <> "," <> ToString[n] <>
+                             "> CLASSNAME::ewsb_jacobian() const\n{\n   return Eigen::Matrix<double," <>
+                             ToString[n] <> "," <> ToString[n] <> ">::Zero();\n}\n"}]];
+           eqs = ewsbEquations /. FlexibleSUSY`tadpole[_] -> 0;
+           type = "Eigen::Matrix<double," <> ToString[n] <> "," <> ToString[n] <> ">";
+           dxs = ConsistentShiftDxSymbol /@ outputs;
+           For[i = 1, i <= n, i++,
+               d = ConsistentShiftAlongDirection[eqs[[i]], outputs];
+               If[d === $Failed,
+                  Return[{False, type <> " CLASSNAME::ewsb_jacobian() const\n{\n   return " <> type <> "::Zero();\n}\n"}, Module]];
+               For[j = 1, j <= n, j++,
+                   body = body <> "jac(" <> ToString[i-1] <> "," <> ToString[j-1] <> ") = " <>
+                          CConversion`CastTo[CConversion`RValueToCFormString[
+                              D[d, dxs[[j]]] /. Thread[dxs -> 0]],
+                              CConversion`ScalarType[CConversion`realScalarCType]] <> ";\n";
+                  ];
+              ];
+           {True,
+            type <> " CLASSNAME::ewsb_jacobian() const\n{\n" <>
+            IndentText[WrapLines[
+                Parameters`CreateLocalConstRefsForInputParameters[eqs, "LOCALINPUT"] <> "\n" <>
+                type <> " jac(" <> type <> "::Zero());\n\n" <> body <> "\nreturn jac;\n"]] <>
+            "}\n"}
+          ];
+
+Utils`MakeUnknownInputDefinition[CreateEWSBJacobian];
 
 LandauGaugeModelName = "model_landau_gauge";
 

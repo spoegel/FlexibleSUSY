@@ -54,6 +54,8 @@
 @fourLoopHiggsHeaders@
 @twoLoopThresholdHeaders@
 
+#include <Eigen/LU>
+
 #include <array>
 #include <cmath>
 #include <functional>
@@ -284,6 +286,11 @@ Eigen::Matrix<double,CLASSNAME::number_of_ewsb_equations,1> CLASSNAME::tadpole_e
    return tadpole;
 }
 
+namespace {
+/// true if the Jacobian of the tree-level EWSB eqs. was generated
+constexpr bool ewsb_jacobian_available = @ewsbJacobianAvailable@;
+} // anonymous namespace
+
 void CLASSNAME::set_ewsb_solve_consistently(bool flag)
 {
    constexpr bool available = @consistentEWSBSolutionAvailable@;
@@ -370,7 +377,95 @@ const CLASSNAME::Consistent_EWSB_shifts* CLASSNAME::get_consistent_ewsb_shifts()
 /**
  * Calculates the 2-loop shifts of the 1-loop tadpoles and Higgs
  * self-energies of the consistent solution of the EWSB eqs.
- * [1609.06977, 1706.05372].
+ * [1609.06977, 1706.05372], symbolically if available (exact
+ * derivatives), otherwise numerically, see
+ * calculate_consistent_ewsb_shifts_symbolically() and
+ * calculate_consistent_ewsb_shifts_numerically().
+ */
+CLASSNAME::Consistent_EWSB_shifts CLASSNAME::calculate_consistent_ewsb_shifts() const
+{
+   constexpr bool symbolic = ewsb_jacobian_available &&
+      @ModelName@_mass_eigenstates_landau_gauge::consistent_shifts_symbolic;
+
+   if (symbolic) {
+      return calculate_consistent_ewsb_shifts_symbolically();
+   }
+
+   return calculate_consistent_ewsb_shifts_numerically();
+}
+
+@ewsbJacobian@
+
+/**
+ * Calculates the 2-loop shifts symbolically: the direction of the
+ * change of the EWSB output parameters is dx = J^-1 t_1l, with J the
+ * Jacobian of the tree-level EWSB eqs. (full gauge couplings) and t_1l
+ * the 1-loop tadpoles in the gaugeless limit, and the shifts are the
+ * generated derivatives of the 1-loop functions along dx (explicit
+ * dependence of the couplings plus mass insertions on the internal
+ * lines, see SelfEnergies`CreateConsistentShiftFunctions).  They equal
+ * the numerical derivative of calculate_consistent_ewsb_shifts_numerically()
+ * up to its truncation and roundoff errors.
+ *
+ * The EWSB output parameters of this model must be at their tree-level
+ * solution.
+ */
+CLASSNAME::Consistent_EWSB_shifts CLASSNAME::calculate_consistent_ewsb_shifts_symbolically() const
+{
+   using Landau_model = @ModelName@_mass_eigenstates_landau_gauge;
+   using Tadpoles_t = Eigen::Array<double,number_of_ewsb_equations,1>;
+
+   Landau_model model(*this, false);
+
+   // direction of the shift: 1-loop tadpoles in the gaugeless limit
+   const Tadpoles_t tadpoles_1l = model.tadpoles_1loop_effpot();
+
+   if (!tadpoles_1l.allFinite()) {
+      Consistent_EWSB_shifts shifts;
+      shifts.symbolic = true;
+      problems.flag_no_ewsb();
+      VERBOSE_MSG("\t\tconsistent EWSB solution: 1-loop tadpoles are not finite");
+      model.set_consistent_shift_direction(Tadpoles_t::Zero());
+      shifts.self_energy_hh = model.self_energy_hh_1loop_shift_matrix();
+      shifts.self_energy_Ah = model.self_energy_Ah_1loop_shift_matrix();
+      return shifts;
+   }
+
+   const Eigen::FullPivLU<Eigen::Matrix<double,number_of_ewsb_equations,number_of_ewsb_equations> > lu(ewsb_jacobian());
+
+   if (!lu.isInvertible()) {
+      VERBOSE_MSG("\t\tconsistent EWSB solution: Jacobian of the EWSB eqs. is singular,"
+                  " calculating the shifts numerically");
+      return calculate_consistent_ewsb_shifts_numerically();
+   }
+
+   const Tadpoles_t dx = lu.solve(tadpoles_1l.matrix()).array();
+
+   model.set_consistent_shift_direction(dx);
+
+   Consistent_EWSB_shifts shifts;
+   shifts.symbolic = true;
+   shifts.tadpoles = model.tadpoles_1loop_shift();
+   shifts.self_energy_hh = model.self_energy_hh_1loop_shift_matrix();
+   shifts.self_energy_Ah = model.self_energy_Ah_1loop_shift_matrix();
+
+   if (!dx.allFinite() || !shifts.tadpoles.allFinite() ||
+       !shifts.self_energy_hh.allFinite() || !shifts.self_energy_Ah.allFinite()) {
+      problems.flag_no_ewsb();
+      VERBOSE_MSG("\t\tconsistent EWSB solution: the 2-loop shifts are not finite");
+      shifts.tadpoles.setZero();
+      shifts.self_energy_hh.setZero();
+      shifts.self_energy_Ah.setZero();
+   }
+
+   return shifts;
+}
+
+/**
+ * Calculates the 2-loop shifts of the 1-loop tadpoles and Higgs
+ * self-energies of the consistent solution of the EWSB eqs.
+ * [1609.06977, 1706.05372] by a numerical derivative (reference for
+ * and fallback of the symbolic shifts).
  *
  * The EWSB output parameters mu of this model must be at their
  * tree-level solution.  With t_1l the 1-loop tadpoles, the 1-loop
@@ -399,7 +494,7 @@ const CLASSNAME::Consistent_EWSB_shifts* CLASSNAME::get_consistent_ewsb_shifts()
  * into account by the treatment of the Goldstone boson catastrophe in
  * the 2-loop functions [1609.06977].
  */
-CLASSNAME::Consistent_EWSB_shifts CLASSNAME::calculate_consistent_ewsb_shifts() const
+CLASSNAME::Consistent_EWSB_shifts CLASSNAME::calculate_consistent_ewsb_shifts_numerically() const
 {
    using Landau_model = @ModelName@_mass_eigenstates_landau_gauge;
    using Tadpoles_t = Eigen::Array<double,number_of_ewsb_equations,1>;

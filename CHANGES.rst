@@ -19,11 +19,14 @@ New features
   loop tadpoles and Higgs self-energies are evaluated with the tree-level
   solution of the EWSB equations, and the 2-loop shifts of the 1-loop
   tadpoles and self-energies are added explicitly.  The shifts are
-  calculated numerically in the gaugeless limit at zero momentum and
-  include the dependence of all masses and couplings on the EWSB output
-  parameters, so that any set of EWSB output parameters with an analytic
-  tree-level solution is supported (e.g. :math:`\{\mu, B\mu\}` in the
-  MSSM).
+  calculated in the gaugeless limit at zero momentum from generated
+  derivatives of the 1-loop tadpoles and self-energies (explicit
+  dependence of the couplings plus mass insertions on the internal
+  lines, with a new zero-momentum function ``C0``), with a numerical
+  derivative as fallback.  They include the dependence of all masses,
+  mixings and couplings on the EWSB output parameters, so that any set
+  of real EWSB output parameters is supported (e.g.
+  :math:`\{\mu, B\mu\}` in the MSSM).
 
 Fixed bugs
 ----------

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace flexiblesusy {
 namespace zero_momentum_loop_functions {
@@ -172,6 +173,60 @@ double G0(double x, double y, double q2) noexcept
 double H0(double x, double y, double q2) noexcept
 {
    return 4.*B00(x, y, q2) + G0(x, y, q2);
+}
+
+/**
+ * C0(0,0,0; x, y, z) = A0[x, y, z], the second divided difference of
+ * A0, i.e. the divided difference of B0(0, ., z) in its first
+ * argument,
+ *
+ *    C0 = (B0(0, x, y) - B0(0, y, z))/(x - z)
+ *       = -sum_i x_i log|x_i| / prod_{j != i} (x_i - x_j) .
+ *
+ * It is independent of q2, which only enters the test for vanishing
+ * arguments.  If all arguments are close to each other, the
+ * Hermite-Genocchi representation C0 = -int_simplex 1/(t.x) is
+ * expanded around x_ref = min(x, y, z):
+ *
+ *    C0 = -(1/x_ref) sum_{n>=0} (-1)^n h_n(u, v) / ((n+1) (n+2)),
+ *
+ * with u, v the relative distances of the other two arguments to
+ * x_ref and h_n(u, v) = sum_{j+k=n} u^j v^k.  If two arguments vanish,
+ * C0 is IR divergent and set to zero, as B0(0, 0, 0).
+ */
+double C0(double x, double y, double z, double q2) noexcept
+{
+   double a = x, b = y, c = z;
+
+   // sort, a <= b <= c
+   if (a > b) { std::swap(a, b); }
+   if (b > c) { std::swap(b, c); }
+   if (a > b) { std::swap(a, b); }
+
+   const int n_zero = is_zero(a, q2) + is_zero(b, q2) + is_zero(c, q2);
+
+   if (n_zero >= 2) {
+      return 0.; // IR divergent
+   }
+
+   if (n_zero == 0 && is_close(a, c)) {
+      const double u = (b - a) / a;
+      const double v = (c - a) / a;
+      double sum = 0., h = 1., vn = 1., sign = 1.;
+      for (int n = 0; n <= series_terms; n++) {
+         if (n > 0) {
+            vn *= v;
+            h = u * h + vn;
+         }
+         sum += sign * h / ((n + 1.) * (n + 2.));
+         sign = -sign;
+      }
+      return -sum / a;
+   }
+
+   // the largest difference is c - a, so the denominator does not
+   // cancel; the near-degenerate pairs are treated by B0
+   return (B0(a, b, q2) - B0(b, c, q2)) / (a - c);
 }
 
 } // namespace zero_momentum_loop_functions

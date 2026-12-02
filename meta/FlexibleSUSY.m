@@ -1891,7 +1891,8 @@ WriteLandauGaugeModelClass[landauMassMatrices_List, massMatrices_List,
     Module[{massCalculationPrototypes, massCalculationFunctions, brokenGaugeCouplings,
             copyPhasesAndExtraParameters,
             otherScalarMassMatrices, overriddenMassMatrices,
-            effPotPrototypes = "", effPotFunctions = "", fillEffPotTadpoles = ""},
+            effPotPrototypes = "", effPotFunctions = "", fillEffPotTadpoles = "",
+            consistentShifts},
            (* The masses of scalars are stored with the sign of the mass
               squared (SignedAbsSqrt), because in the gaugeless limit
               scalars can be tachyonic, and the 2-loop functions need
@@ -1917,6 +1918,14 @@ WriteLandauGaugeModelClass[landauMassMatrices_List, massMatrices_List,
            Print["Creating 1-loop tadpoles and self-energies in the effective potential approximation ..."];
            {effPotPrototypes, effPotFunctions, fillEffPotTadpoles} =
                SelfEnergies`CreateEffPotNPointFunctions[nPointFunctions, vertexRules, CreateHiggsToEWSBEqAssociation[]];
+           (* symbolic 2-loop shifts: mass matrices of the Landau gauge
+              model (Landau gauge versions of the gauge dependent ones) *)
+           Print["Creating the symbolic 2-loop shifts of the consistent EWSB solution ..."];
+           consistentShifts = SelfEnergies`CreateConsistentShiftFunctions[
+               nPointFunctions, vertexRules, CreateHiggsToEWSBEqAssociation[],
+               Join[overriddenMassMatrices,
+                    Select[massMatrices, !TreeMasses`IsScalar[TreeMasses`GetMassEigenstate[#]]&]],
+               FlexibleSUSY`EWSBOutputParameters];
            WriteOut`ReplaceInFiles[files,
                           { "@massCalculationPrototypes@"  -> IndentText[FunctionModifiers`MakeOverride[massCalculationPrototypes]],
                             "@massCalculationFunctions@"   -> WrapLines[massCalculationFunctions],
@@ -1924,6 +1933,12 @@ WriteLandauGaugeModelClass[landauMassMatrices_List, massMatrices_List,
                             "@effPotFunctions@"            -> effPotFunctions,
                             "@fillEffPotTadpoles@"         -> IndentText[WrapLines[fillEffPotTadpoles]],
                             "@freezeGoldstoneMasses@"      -> IndentText[SelfEnergies`CreateFreezeGoldstoneMasses[]],
+                            "@consistentShiftsSymbolic@"   -> If[consistentShifts["Available"], "true", "false"],
+                            "@consistentShiftPrototypes@"  -> IndentText[consistentShifts["Prototypes"]],
+                            "@consistentShiftMembers@"     -> IndentText[consistentShifts["Members"]],
+                            "@consistentShiftFunctions@"   -> WrapLines[consistentShifts["Functions"]],
+                            "@setConsistentShiftDirection@" -> IndentText[WrapLines[consistentShifts["SetDirection"]]],
+                            "@fillShiftTadpoles@"          -> IndentText[WrapLines[consistentShifts["FillTadpoles"]]],
                             "@solveEWSBTreeLevel@"         -> IndentText[CreateLandauGaugeTreeLevelEWSBSolution[ewsbEquations, ewsbSolution]],
                             "@solveEWSBTreeLevelFunction@" -> CreateLandauGaugeTreeLevelEWSBFunction[ewsbEquations, ewsbSolution],
                             "@setGaugelessLimit@"          -> IndentText[StringJoin[Parameters`SetParameter[#, "0.", ""]& /@ brokenGaugeCouplings]],
@@ -1972,7 +1987,7 @@ WriteModelClass[massMatrices_List, ewsbEquations_List,
             getExtraParameters = "", setExtraParameters = "",
             masses, mixingMatrices,
             dependencePrototypes, dependenceFunctions,
-            clearOutputParameters = "",
+            clearOutputParameters = "", ewsbJacobian,
             clearPhases = "", clearExtraParameters = "",
             treeLevelEWSBOutputParameters,
             parametersToSave, saveEWSBOutputParameters,
@@ -2027,6 +2042,9 @@ WriteModelClass[massMatrices_List, ewsbEquations_List,
            calculateAllMasses = TreeMasses`CallMassCalculationFunctions[massMatrices];
            tadpoleEqPrototypes = EWSB`CreateEWSBEqPrototype[SARAH`HiggsBoson];
            tadpoleEqFunctions  = EWSB`CreateEWSBEqFunction[SARAH`HiggsBoson, ewsbEquationsTreeLevel];
+           (* Jacobian of the tree-level EWSB eqs. for the direction of the
+              symbolic 2-loop shifts of the consistent EWSB solution *)
+           ewsbJacobian = SelfEnergies`CreateEWSBJacobian[ewsbEquations, parametersFixedByEWSB];
            higgsToEWSBEqAssociation     = CreateHiggsToEWSBEqAssociation[];
            calculateTreeLevelTadpoles   = EWSB`FillArrayWithEWSBEqs[SARAH`HiggsBoson, "tadpole"];
            calculateOneLoopTadpoles     = SelfEnergies`FillArrayWithLoopTadpoles[1, higgsToEWSBEqAssociation, "tadpole", "-"];
@@ -2331,6 +2349,8 @@ WriteModelClass[massMatrices_List, ewsbEquations_List,
                             "@solveTreeLevelEWSBviaSoftHiggsMasses@" -> IndentText[WrapLines[solveTreeLevelEWSBviaSoftHiggsMasses]],
                             (* the consistent EWSB solution is implemented for the auto-generated 2-loop corrections *)
                             "@consistentEWSBSolutionAvailable@" -> If[FlexibleSUSY`UseHiggs2Loop === True, "true", "false"],
+                            "@ewsbJacobianAvailable@"        -> If[ewsbJacobian[[1]], "true", "false"],
+                            "@ewsbJacobian@"                 -> ewsbJacobian[[2]],
                             "@solveEWSBTemporarily@"         -> solveEWSBTemporarily,
                             "@convertMixingsToSLHAConvention@" -> IndentText[convertMixingsToSLHAConvention],
                             "@convertMixingsToHKConvention@"   -> IndentText[convertMixingsToHKConvention],

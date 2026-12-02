@@ -111,6 +111,37 @@ void CLASSNAME::freeze_goldstone_masses(const @ModelName@_mass_eigenstates_landa
 @freezeGoldstoneMasses@
 }
 
+void CLASSNAME::set_consistent_shift_direction(const Eigen::Array<double,number_of_ewsb_equations,1>& dx)
+{
+   // threshold for the Goldstone bosons which are massless (frozen),
+   // as in freeze_goldstone_masses()
+   const double threshold = 1e-12 * Sqr(get_scale());
+   (void)threshold;
+
+@setConsistentShiftDirection@
+}
+
+Eigen::Array<double,CLASSNAME::number_of_ewsb_equations,1> CLASSNAME::tadpoles_1loop_shift() const
+{
+   std::array<double, number_of_ewsb_equations> tadpole{};
+
+@fillShiftTadpoles@
+
+   Eigen::Array<double,number_of_ewsb_equations,1> result;
+   for (int i = 0; i < number_of_ewsb_equations; i++) {
+      result(i) = tadpole[i];
+   }
+
+   return result;
+}
+
+@consistentShiftFunctions@
+
+double CLASSNAME::C0EffPot(double x, double y, double z) const noexcept
+{
+   return zero_momentum_loop_functions::C0(x, y, z, Sqr(get_scale()));
+}
+
 double CLASSNAME::A0EffPot(double x) const noexcept
 {
    return zero_momentum_loop_functions::A0(x, Sqr(get_scale()));

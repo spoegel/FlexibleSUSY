@@ -641,14 +641,18 @@ corrections (``UseHiggs2Loop = True``):
      \Sigma &= \Sigma_{1\ell}(\mu^{\text{tree}}) + \delta\Sigma_{1\ell} + \Sigma_{2\ell}(\mu^{\text{tree}}).
 
   The shifts are calculated in the gaugeless limit at zero momentum, as
-  the 2-loop corrections, by numerical differentiation of the 1-loop
-  tadpoles and self-energies along the 1-loop shift of the EWSB output
-  parameters.  Thus, they include the dependence of all masses and
-  couplings on the EWSB output parameters, also for output parameters
-  which appear in couplings or fermion masses (e.g. :math:`\mu` in the
-  MSSM).  The EWSB equations are not iterated.  This option needs an
-  analytic solution of the EWSB equations and is implemented for the
-  two-scale solver only.
+  the 2-loop corrections, as the derivatives of the 1-loop tadpoles and
+  self-energies along the 1-loop shift of the EWSB output parameters.
+  The derivatives are generated symbolically: the explicit dependence of
+  the couplings plus mass insertions on the internal lines, which
+  account for the change of the masses and mixing matrices.  If the
+  symbolic derivatives cannot be generated (e.g. for complex EWSB
+  output parameters), a numerical derivative is used.  Thus, the shifts
+  include the dependence of all masses and couplings on the EWSB output
+  parameters, also for output parameters which appear in couplings or
+  fermion masses (e.g. :math:`\mu` in the MSSM).  The EWSB equations
+  are not iterated.  This option needs an analytic solution of the EWSB
+  equations and is implemented for the two-scale solver only.
 
 .. [1609.06977] J. Braathen, M. D. Goodsell, `JHEP 12 (2016) 056 <https://doi.org/10.1007/JHEP12(2016)056>`_ [`arXiv:1609.06977 <https://arxiv.org/abs/1609.06977>`_]
 .. [1706.05372] J. Braathen, M. D. Goodsell, F. Staub, `Eur. Phys. J. C 77 (2017) 757 <https://doi.org/10.1140/epjc/s10052-017-5303-x>`_ [`arXiv:1706.05372 <https://arxiv.org/abs/1706.05372>`_]
